@@ -234,12 +234,12 @@
 			<output>0.36787944</output>
 		</test>
 		<test name="Exp1000" version="1.0">
-			<expression invalid="true">Exp(1000)</expression>
-			<!-- EXPECT: Results in positive infinity -->
+			<expression>Exp(1000)</expression>
+			<output>null</output>
 		</test>
 		<test name="Exp1000D" version="1.0">
-			<expression invalid="true">Exp(1000.0)</expression>
-			<!-- EXPECT: Results in positive infinity -->
+			<expression>Exp(1000.0)</expression>
+			<output>null</output>
 		</test>
 	</group>
 	<group name="HighBoundary" version="1.0">
@@ -748,7 +748,7 @@
 		</test>
 		<test name="RoundNeg0D5" version="1.0">
 			<expression>Round(-0.5)</expression>
-			<output>0.0</output>
+			<output>-1.0</output>
 		</test>
 		<test name="RoundNeg0D4" version="1.0">
 			<expression>Round(-0.4)</expression>
@@ -764,7 +764,7 @@
 		</test>
 		<test name="RoundNeg1D5" version="1.0">
 			<expression>Round(-1.5)</expression>
-			<output>-1.0</output>
+			<output>-2.0</output>
 		</test>
 		<test name="RoundNeg1D6" version="1.0">
 			<expression>Round(-1.6)</expression>

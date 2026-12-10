@@ -3,6 +3,7 @@
 //! Implements: Equal, NotEqual, Equivalent, Less, Greater, LessOrEqual, GreaterOrEqual
 //! All comparison operators implement three-valued logic (true/false/null)
 
+use super::arithmetic::CalendarUnit;
 use crate::context::EvaluationContext;
 use crate::engine::CqlEngine;
 use crate::error::{EvalError, EvalResult};
@@ -191,7 +192,9 @@ pub fn cql_equal(left: &CqlValue, right: &CqlValue) -> EvalResult<Option<bool>> 
         (CqlValue::Time(a), CqlValue::Time(b)) => compare_times_equal(a, b),
 
         // Quantity comparison (same units or UCUM-convertible)
-        (CqlValue::Quantity(a), CqlValue::Quantity(b)) => compare_quantities_equal(a, b),
+        (CqlValue::Quantity(a), CqlValue::Quantity(b)) => {
+            Ok(compare_quantities(a, b, false)?.map(Ordering::is_eq))
+        }
 
         // Ratio comparison
         (CqlValue::Ratio(a), CqlValue::Ratio(b)) => Ok(Some(
@@ -286,6 +289,10 @@ pub fn cql_equal(left: &CqlValue, right: &CqlValue) -> EvalResult<Option<bool>> 
 /// - Concepts are equivalent if any code is equivalent
 pub fn cql_equivalent(left: &CqlValue, right: &CqlValue) -> EvalResult<bool> {
     match (left, right) {
+        (CqlValue::Quantity(a), CqlValue::Quantity(b)) => {
+            Ok(compare_quantities(a, b, true)? == Some(Ordering::Equal))
+        }
+
         // Code equivalence - ignores version and display
         (CqlValue::Code(a), CqlValue::Code(b)) => Ok(a.code == b.code && a.system == b.system),
 
@@ -478,7 +485,7 @@ pub fn cql_compare(left: &CqlValue, right: &CqlValue) -> EvalResult<Option<Order
         (CqlValue::Time(a), CqlValue::Time(b)) => compare_times(a, b),
 
         // Quantity comparison (same units or UCUM-convertible)
-        (CqlValue::Quantity(a), CqlValue::Quantity(b)) => compare_quantities(a, b),
+        (CqlValue::Quantity(a), CqlValue::Quantity(b)) => compare_quantities(a, b, false),
 
         _ => Err(EvalError::unsupported_operator(
             "Compare",
@@ -489,20 +496,17 @@ pub fn cql_compare(left: &CqlValue, right: &CqlValue) -> EvalResult<Option<Order
 
 /// The values of two quantities in the unit of the first one: `b` converted through UCUM,
 /// offsets of temperatures included (`0 'Cel'` is `32 '[degF]'`)
-fn quantity_values_in_unit_of_a(a: &CqlQuantity, b: &CqlQuantity) -> EvalResult<(f64, f64)> {
-    let unit_a = a.unit.as_deref().unwrap_or("1");
-    let unit_b = b.unit.as_deref().unwrap_or("1");
-    let incompatible = || EvalError::IncompatibleUnits {
-        unit1: unit_a.to_string(),
-        unit2: unit_b.to_string(),
-    };
-    if !octofhir_ucum::is_comparable(unit_a, unit_b).map_err(|_| incompatible())? {
-        return Err(incompatible());
+fn quantity_values_in_unit_of_a(
+    a: &BigDecimal,
+    unit_a: &str,
+    b: &BigDecimal,
+    unit_b: &str,
+) -> Option<(f64, f64)> {
+    if !octofhir_ucum::is_comparable(unit_a, unit_b).ok()? {
+        return None;
     }
-    let value_a = a.value.to_f64().ok_or_else(incompatible)?;
-    let value_b = b.value.to_f64().ok_or_else(incompatible)?;
-    let converted = octofhir_ucum::convert(value_b, unit_b, unit_a).map_err(|_| incompatible())?;
-    Ok((value_a, converted))
+    let converted = octofhir_ucum::convert(b.to_f64()?, unit_b, unit_a).ok()?;
+    Some((a.to_f64()?, converted))
 }
 
 /// Whether two values of the same unit are equal, up to the rounding of the conversion
@@ -511,21 +515,54 @@ fn approximately_equal(a: f64, b: f64) -> bool {
     (a - b).abs() < epsilon
 }
 
-/// Compare two quantities for equality, with UCUM unit conversion if needed
-fn compare_quantities_equal(a: &CqlQuantity, b: &CqlQuantity) -> EvalResult<Option<bool>> {
-    if a.unit == b.unit {
-        return Ok(Some(a.value == b.value));
-    }
-    let (value_a, value_b) = quantity_values_in_unit_of_a(a, b)?;
-    Ok(Some(approximately_equal(value_a, value_b)))
-}
+/// Compare two quantities using calendar semantics or UCUM unit conversion.
+fn compare_quantities(
+    a: &CqlQuantity,
+    b: &CqlQuantity,
+    equivalent: bool,
+) -> EvalResult<Option<Ordering>> {
+    use CalendarUnit::{Month, Year};
 
-/// Compare two quantities for ordering, with UCUM unit conversion if needed
-fn compare_quantities(a: &CqlQuantity, b: &CqlQuantity) -> EvalResult<Option<Ordering>> {
-    if a.unit == b.unit {
+    let unit_a = a.unit.as_deref().unwrap_or("1");
+    let unit_b = b.unit.as_deref().unwrap_or("1");
+    if unit_a == unit_b {
         return Ok(Some(a.value.cmp(&b.value)));
     }
-    let (value_a, value_b) = quantity_values_in_unit_of_a(a, b)?;
+
+    let calendar_a = CalendarUnit::from_keyword(unit_a);
+    let calendar_b = CalendarUnit::from_keyword(unit_b);
+    match (calendar_a, calendar_b) {
+        (Some(a_unit), Some(b_unit)) => {
+            return Ok(Some(compare_calendar_durations(a, a_unit, b, b_unit)));
+        }
+        (Some(unit @ (Year | Month)), None) => {
+            return Ok((equivalent && unit.ucum_code() == unit_b).then(|| a.value.cmp(&b.value)));
+        }
+        (None, Some(unit @ (Year | Month))) => {
+            return Ok((equivalent && unit.ucum_code() == unit_a).then(|| a.value.cmp(&b.value)));
+        }
+        (Some(_), None) if is_definite_year_or_month(unit_b) => return Ok(None),
+        (None, Some(_)) if is_definite_year_or_month(unit_a) => return Ok(None),
+        _ => {}
+    }
+
+    let normalized_a = calendar_a.map_or(unit_a, |unit| unit.ucum_code());
+    let normalized_b = calendar_b.map_or(unit_b, |unit| unit.ucum_code());
+    if normalized_a == normalized_b {
+        return Ok(Some(a.value.cmp(&b.value)));
+    }
+    let Some((value_a, value_b)) =
+        quantity_values_in_unit_of_a(&a.value, normalized_a, &b.value, normalized_b)
+    else {
+        if calendar_a.is_some() || calendar_b.is_some() {
+            return Ok(None);
+        }
+        return Err(EvalError::IncompatibleUnits {
+            unit1: unit_a.to_string(),
+            unit2: unit_b.to_string(),
+        });
+    };
+
     Ok(Some(if approximately_equal(value_a, value_b) {
         Ordering::Equal
     } else if value_a < value_b {
@@ -533,6 +570,44 @@ fn compare_quantities(a: &CqlQuantity, b: &CqlQuantity) -> EvalResult<Option<Ord
     } else {
         Ordering::Greater
     }))
+}
+
+fn is_definite_year_or_month(unit: &str) -> bool {
+    matches!(
+        unit,
+        "a" | "a_j" | "a_g" | "a_t" | "mo" | "mo_j" | "mo_g" | "mo_s"
+    )
+}
+
+fn compare_calendar_durations(
+    a: &CqlQuantity,
+    unit_a: CalendarUnit,
+    b: &CqlQuantity,
+    unit_b: CalendarUnit,
+) -> Ordering {
+    use CalendarUnit::{Day, Hour, Millisecond, Minute, Month, Second, Week, Year};
+
+    // Use the direct year-to-month conversion instead of going through days.
+    let (factor_a, factor_b) = match (unit_a, unit_b) {
+        (Year, Month) => (12, 1),
+        (Month, Year) => (1, 12),
+        _ if unit_a == unit_b => return a.value.cmp(&b.value),
+        _ => {
+            const DAY_MS: i64 = 86_400_000;
+            let milliseconds = |unit| match unit {
+                Year => 365 * DAY_MS,
+                Month => 30 * DAY_MS,
+                Week => 7 * DAY_MS,
+                Day => DAY_MS,
+                Hour => 3_600_000,
+                Minute => 60_000,
+                Second => 1_000,
+                Millisecond => 1,
+            };
+            (milliseconds(unit_a), milliseconds(unit_b))
+        }
+    };
+    (&a.value * BigDecimal::from(factor_a)).cmp(&(&b.value * BigDecimal::from(factor_b)))
 }
 
 /// Compare two intervals for equality

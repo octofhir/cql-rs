@@ -36,24 +36,24 @@ impl CqlEngine {
 
         match (&left, &right) {
             // Integer + Integer -> Integer
-            (CqlValue::Integer(a), CqlValue::Integer(b)) => a
+            (CqlValue::Integer(a), CqlValue::Integer(b)) => Ok(a
                 .checked_add(*b)
                 .map(CqlValue::Integer)
-                .ok_or_else(|| EvalError::overflow("Add")),
+                .unwrap_or(CqlValue::Null)),
             // Long + Long -> Long
-            (CqlValue::Long(a), CqlValue::Long(b)) => a
+            (CqlValue::Long(a), CqlValue::Long(b)) => Ok(a
                 .checked_add(*b)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Add")),
+                .unwrap_or(CqlValue::Null)),
             // Integer + Long -> Long
-            (CqlValue::Integer(a), CqlValue::Long(b)) => (*a as i64)
+            (CqlValue::Integer(a), CqlValue::Long(b)) => Ok((*a as i64)
                 .checked_add(*b)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Add")),
-            (CqlValue::Long(a), CqlValue::Integer(b)) => a
+                .unwrap_or(CqlValue::Null)),
+            (CqlValue::Long(a), CqlValue::Integer(b)) => Ok(a
                 .checked_add(*b as i64)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Add")),
+                .unwrap_or(CqlValue::Null)),
             // Decimal + Decimal -> Decimal
             (CqlValue::Decimal(a), CqlValue::Decimal(b)) => Ok(CqlValue::Decimal(a + b)),
             // Mixed numeric -> Decimal
@@ -115,22 +115,22 @@ impl CqlEngine {
         }
 
         match (&left, &right) {
-            (CqlValue::Integer(a), CqlValue::Integer(b)) => a
+            (CqlValue::Integer(a), CqlValue::Integer(b)) => Ok(a
                 .checked_sub(*b)
                 .map(CqlValue::Integer)
-                .ok_or_else(|| EvalError::overflow("Subtract")),
-            (CqlValue::Long(a), CqlValue::Long(b)) => a
+                .unwrap_or(CqlValue::Null)),
+            (CqlValue::Long(a), CqlValue::Long(b)) => Ok(a
                 .checked_sub(*b)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Subtract")),
-            (CqlValue::Integer(a), CqlValue::Long(b)) => (*a as i64)
+                .unwrap_or(CqlValue::Null)),
+            (CqlValue::Integer(a), CqlValue::Long(b)) => Ok((*a as i64)
                 .checked_sub(*b)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Subtract")),
-            (CqlValue::Long(a), CqlValue::Integer(b)) => a
+                .unwrap_or(CqlValue::Null)),
+            (CqlValue::Long(a), CqlValue::Integer(b)) => Ok(a
                 .checked_sub(*b as i64)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Subtract")),
+                .unwrap_or(CqlValue::Null)),
             (CqlValue::Decimal(a), CqlValue::Decimal(b)) => Ok(CqlValue::Decimal(a - b)),
             (CqlValue::Integer(a), CqlValue::Decimal(b)) => {
                 Ok(CqlValue::Decimal(BigDecimal::from(*a) - b))
@@ -187,22 +187,22 @@ impl CqlEngine {
         }
 
         match (&left, &right) {
-            (CqlValue::Integer(a), CqlValue::Integer(b)) => a
+            (CqlValue::Integer(a), CqlValue::Integer(b)) => Ok(a
                 .checked_mul(*b)
                 .map(CqlValue::Integer)
-                .ok_or_else(|| EvalError::overflow("Multiply")),
-            (CqlValue::Long(a), CqlValue::Long(b)) => a
+                .unwrap_or(CqlValue::Null)),
+            (CqlValue::Long(a), CqlValue::Long(b)) => Ok(a
                 .checked_mul(*b)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Multiply")),
-            (CqlValue::Integer(a), CqlValue::Long(b)) => (*a as i64)
+                .unwrap_or(CqlValue::Null)),
+            (CqlValue::Integer(a), CqlValue::Long(b)) => Ok((*a as i64)
                 .checked_mul(*b)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Multiply")),
-            (CqlValue::Long(a), CqlValue::Integer(b)) => a
+                .unwrap_or(CqlValue::Null)),
+            (CqlValue::Long(a), CqlValue::Integer(b)) => Ok(a
                 .checked_mul(*b as i64)
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Multiply")),
+                .unwrap_or(CqlValue::Null)),
             (CqlValue::Decimal(a), CqlValue::Decimal(b)) => Ok(CqlValue::Decimal(a * b)),
             (CqlValue::Integer(a), CqlValue::Decimal(b)) => {
                 Ok(CqlValue::Decimal(BigDecimal::from(*a) * b))
@@ -743,14 +743,14 @@ impl CqlEngine {
         }
 
         match &operand {
-            CqlValue::Integer(i) => i
+            CqlValue::Integer(i) => Ok(i
                 .checked_neg()
                 .map(CqlValue::Integer)
-                .ok_or_else(|| EvalError::overflow("Negate")),
-            CqlValue::Long(l) => l
+                .unwrap_or(CqlValue::Null)),
+            CqlValue::Long(l) => Ok(l
                 .checked_neg()
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Negate")),
+                .unwrap_or(CqlValue::Null)),
             CqlValue::Decimal(d) => {
                 // Avoid -0.0, return 0.0 instead
                 if d.is_zero() {
@@ -783,14 +783,14 @@ impl CqlEngine {
         }
 
         match &operand {
-            CqlValue::Integer(i) => i
+            CqlValue::Integer(i) => Ok(i
                 .checked_abs()
                 .map(CqlValue::Integer)
-                .ok_or_else(|| EvalError::overflow("Abs")),
-            CqlValue::Long(l) => l
+                .unwrap_or(CqlValue::Null)),
+            CqlValue::Long(l) => Ok(l
                 .checked_abs()
                 .map(CqlValue::Long)
-                .ok_or_else(|| EvalError::overflow("Abs")),
+                .unwrap_or(CqlValue::Null)),
             CqlValue::Decimal(d) => Ok(CqlValue::Decimal(d.abs())),
             CqlValue::Quantity(q) => Ok(CqlValue::Quantity(CqlQuantity {
                 value: q.value.abs(),
@@ -818,11 +818,11 @@ impl CqlEngine {
         match &operand {
             CqlValue::Integer(i) => Ok(CqlValue::Integer(*i)),
             CqlValue::Long(l) => Ok(CqlValue::Long(*l)),
-            CqlValue::Decimal(d) => Ok(CqlValue::Integer(
-                d.with_scale_round(0, RoundingMode::Ceiling)
-                    .to_i32()
-                    .unwrap_or(i32::MAX),
-            )),
+            CqlValue::Decimal(d) => Ok(d
+                .with_scale_round(0, RoundingMode::Ceiling)
+                .to_i32()
+                .map(CqlValue::Integer)
+                .unwrap_or(CqlValue::Null)),
             _ => Err(EvalError::unsupported_operator(
                 "Ceiling",
                 operand.get_type().name(),
@@ -845,11 +845,11 @@ impl CqlEngine {
         match &operand {
             CqlValue::Integer(i) => Ok(CqlValue::Integer(*i)),
             CqlValue::Long(l) => Ok(CqlValue::Long(*l)),
-            CqlValue::Decimal(d) => Ok(CqlValue::Integer(
-                d.with_scale_round(0, RoundingMode::Floor)
-                    .to_i32()
-                    .unwrap_or(i32::MIN),
-            )),
+            CqlValue::Decimal(d) => Ok(d
+                .with_scale_round(0, RoundingMode::Floor)
+                .to_i32()
+                .map(CqlValue::Integer)
+                .unwrap_or(CqlValue::Null)),
             _ => Err(EvalError::unsupported_operator(
                 "Floor",
                 operand.get_type().name(),
@@ -872,11 +872,11 @@ impl CqlEngine {
         match &operand {
             CqlValue::Integer(i) => Ok(CqlValue::Integer(*i)),
             CqlValue::Long(l) => Ok(CqlValue::Long(*l)),
-            CqlValue::Decimal(d) => Ok(CqlValue::Integer(
-                d.with_scale_round(0, RoundingMode::Down)
-                    .to_i32()
-                    .unwrap_or(0),
-            )),
+            CqlValue::Decimal(d) => Ok(d
+                .with_scale_round(0, RoundingMode::Down)
+                .to_i32()
+                .map(CqlValue::Integer)
+                .unwrap_or(CqlValue::Null)),
             _ => Err(EvalError::unsupported_operator(
                 "Truncate",
                 operand.get_type().name(),
@@ -912,59 +912,21 @@ impl CqlEngine {
             0
         };
 
-        match &operand {
-            CqlValue::Integer(i) => {
-                // Round returns Decimal even for integer input
-                Ok(CqlValue::Decimal(BigDecimal::from(*i)))
+        let decimal = match operand {
+            CqlValue::Integer(i) => BigDecimal::from(i),
+            CqlValue::Long(l) => BigDecimal::from(l),
+            CqlValue::Decimal(d) => d,
+            _ => {
+                return Err(EvalError::unsupported_operator(
+                    "Round",
+                    operand.get_type().name(),
+                ));
             }
-            CqlValue::Long(l) => Ok(CqlValue::Decimal(BigDecimal::from(*l))),
-            CqlValue::Decimal(d) => {
-                // CQL uses "round half up" meaning round toward positive infinity at midpoint
-                // For positive numbers: 0.5 -> 1, 1.5 -> 2
-                // For negative numbers: -0.5 -> 0, -1.5 -> -1
-                // This is essentially ceiling at the midpoint
-
-                // Construct scale factor safely to avoid overflow for large/negative precision
-                let scale_factor = if precision >= 0 {
-                    let s = format!("1{}", "0".repeat(precision as usize));
-                    s.parse::<BigDecimal>()
-                        .unwrap_or_else(|_| BigDecimal::from(1))
-                } else {
-                    let p_abs = precision.unsigned_abs() as usize;
-                    let zeros = "0".repeat(p_abs - 1);
-                    let s = format!("0.{}1", zeros);
-                    s.parse::<BigDecimal>()
-                        .unwrap_or_else(|_| BigDecimal::from(1))
-                };
-
-                let scaled = d * &scale_factor;
-                let floor = scaled.with_scale_round(0, RoundingMode::Floor);
-                let frac = &scaled - &floor;
-
-                // If exactly at midpoint (0.5), round up (toward positive infinity)
-                // Simplified: compare frac with 0.5
-                let half = BigDecimal::from_f64(0.5).unwrap();
-                let rounded_scaled = if frac >= half {
-                    floor + BigDecimal::from(1)
-                } else {
-                    floor
-                };
-
-                if precision >= 0 {
-                    Ok(CqlValue::Decimal(rounded_scaled / scale_factor))
-                } else {
-                    // If precision is negative, scale_factor is e.g. 0.01.
-                    // Division should work, but for safety (and avoiding potential precision issues with repeated division),
-                    // we could also multiply by the inverse.
-                    // But BigDecimal division is generally fine.
-                    Ok(CqlValue::Decimal(rounded_scaled / scale_factor))
-                }
-            }
-            _ => Err(EvalError::unsupported_operator(
-                "Round",
-                operand.get_type().name(),
-            )),
-        }
+        };
+        let scale = i64::from(precision).min(decimal.fractional_digit_count());
+        Ok(CqlValue::Decimal(
+            decimal.with_scale_round(scale, RoundingMode::HalfUp),
+        ))
     }
 
     /// Evaluate Ln (natural log) operator
@@ -1018,9 +980,9 @@ impl CqlEngine {
         }
 
         let value = match &operand {
-            CqlValue::Integer(i) => *i as f64,
-            CqlValue::Long(l) => *l as f64,
-            CqlValue::Decimal(d) => d.to_f64().unwrap_or(0.0),
+            CqlValue::Integer(i) => Some(*i as f64),
+            CqlValue::Long(l) => Some(*l as f64),
+            CqlValue::Decimal(d) => d.to_f64(),
             _ => {
                 return Err(EvalError::unsupported_operator(
                     "Exp",
@@ -1029,16 +991,10 @@ impl CqlEngine {
             }
         };
 
-        let result = value.exp();
-        if result.is_infinite() || result.is_nan() {
-            return Err(EvalError::overflow(format!(
-                "Exp: result overflow for argument {}",
-                value
-            )));
-        }
-        Ok(CqlValue::Decimal(
-            BigDecimal::from_f64(result).unwrap_or(BigDecimal::zero()),
-        ))
+        Ok(value
+            .and_then(|value| BigDecimal::from_f64(value.exp()))
+            .map(CqlValue::Decimal)
+            .unwrap_or(CqlValue::Null))
     }
 
     /// Evaluate Log (log base) operator
@@ -1812,7 +1768,7 @@ fn is_leap_year(year: i32) -> bool {
 
 /// Calendar unit for temporal arithmetic
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CalendarUnit {
+pub(super) enum CalendarUnit {
     Year,
     Month,
     Week,
@@ -1824,18 +1780,45 @@ enum CalendarUnit {
 }
 
 impl CalendarUnit {
+    pub(super) fn from_keyword(unit: &str) -> Option<Self> {
+        match unit.strip_suffix('s').unwrap_or(unit) {
+            "year" => Some(Self::Year),
+            "month" => Some(Self::Month),
+            "week" => Some(Self::Week),
+            "day" => Some(Self::Day),
+            "hour" => Some(Self::Hour),
+            "minute" => Some(Self::Minute),
+            "second" => Some(Self::Second),
+            "millisecond" => Some(Self::Millisecond),
+            _ => None,
+        }
+    }
+
     /// Parse calendar unit from a UCUM or CQL duration unit string
     fn from_unit_string(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
-            "year" | "years" | "a" => Some(Self::Year),
-            "month" | "months" | "mo" => Some(Self::Month),
-            "week" | "weeks" | "wk" => Some(Self::Week),
-            "day" | "days" | "d" => Some(Self::Day),
-            "hour" | "hours" | "h" => Some(Self::Hour),
-            "minute" | "minutes" | "min" => Some(Self::Minute),
-            "second" | "seconds" | "s" => Some(Self::Second),
-            "millisecond" | "milliseconds" | "ms" => Some(Self::Millisecond),
-            _ => None,
+            "a" => Some(Self::Year),
+            "mo" => Some(Self::Month),
+            "wk" => Some(Self::Week),
+            "d" => Some(Self::Day),
+            "h" => Some(Self::Hour),
+            "min" => Some(Self::Minute),
+            "s" => Some(Self::Second),
+            "ms" => Some(Self::Millisecond),
+            unit => Self::from_keyword(unit),
+        }
+    }
+
+    pub(super) fn ucum_code(self) -> &'static str {
+        match self {
+            Self::Year => "a",
+            Self::Month => "mo",
+            Self::Week => "wk",
+            Self::Day => "d",
+            Self::Hour => "h",
+            Self::Minute => "min",
+            Self::Second => "s",
+            Self::Millisecond => "ms",
         }
     }
 }
