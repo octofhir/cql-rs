@@ -106,6 +106,7 @@ impl CompiledLibrary {
 
     /// Parse and translate `source`, loading included libraries from `libraries`.
     ///
+    /// Conflicting declared versions of an included library are an error.
     /// `FHIRHelpers` may be missing: its conversion functions are built into
     /// the evaluator. Any other missing include is an error. Name-resolution
     /// problems do not fail compilation; they are reported by
@@ -256,7 +257,23 @@ fn compile_tree(
         let included_ast = crate::parse(&included_source)?;
         converter.add_included_library(&included_name, &included_ast);
 
-        if compiled.iter().any(|(n, _)| *n == included_name) {
+        if let Some((_, existing)) = compiled.iter().find(|(n, _)| *n == included_name) {
+            let existing_version = existing.identifier.version.as_deref();
+            let loaded_version = included_ast
+                .definition
+                .as_ref()
+                .and_then(|definition| definition.version.as_ref())
+                .map(|version| version.version.as_str());
+            if existing_version != loaded_version {
+                return Err(CqlError::semantic(
+                    CQL0103,
+                    format!(
+                        "included library `{included_name}` has conflicting versions: '{}' and '{}'",
+                        existing_version.unwrap_or("<unversioned>"),
+                        loaded_version.unwrap_or("<unversioned>")
+                    ),
+                ));
+            }
             continue;
         }
         let elm = compile_tree(
