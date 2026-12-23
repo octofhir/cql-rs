@@ -1,4 +1,6 @@
-use octofhir_cql::{CompiledLibrary, diagnostics::CQL0103, types::CqlValue};
+use octofhir_cql::{
+    CompiledLibrary, DirectoryLibrarySource, diagnostics::CQL0103, types::CqlValue,
+};
 use rstest::rstest;
 
 fn load(name: &str, version: Option<&str>) -> Option<String> {
@@ -32,6 +34,35 @@ fn load(name: &str, version: Option<&str>) -> Option<String> {
 )]
 fn conflicting_include_versions_fail_compilation(#[case] source: &str) {
     let error = CompiledLibrary::compile_with(source, &load).unwrap_err();
+    assert_version_conflict(error);
+}
+
+#[rstest]
+#[case::first_load(
+    "library Main
+     include Shared version '2.0.0' called S"
+)]
+#[case::already_loaded(
+    "library Main
+     include Shared version '1.0.0' called S1
+     include Shared version '2.0.0' called S2
+     define V1: S1.Value
+     define V2: S2.Value"
+)]
+fn directory_fallback_rejects_wrong_declared_version(#[case] source: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Shared.cql"),
+        "library Shared version '1.0.0'
+define Value: 1",
+    )
+    .unwrap();
+    let libraries = DirectoryLibrarySource::new([dir.path()]);
+    let error = CompiledLibrary::compile_with(source, &libraries).unwrap_err();
+    assert_version_conflict(error);
+}
+
+fn assert_version_conflict(error: octofhir_cql::CqlError) {
     assert_eq!(error.code(), CQL0103);
     let message = error.to_string();
     for detail in ["Shared", "1.0.0", "2.0.0"] {

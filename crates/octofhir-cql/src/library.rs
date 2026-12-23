@@ -255,15 +255,25 @@ fn compile_tree(
             ));
         };
         let included_ast = crate::parse(&included_source)?;
+        let loaded_version = included_ast
+            .definition
+            .as_ref()
+            .and_then(|definition| definition.version.as_ref())
+            .map(|version| version.version.as_str());
+        if let (Some(requested), Some(declared)) = (version, loaded_version)
+            && requested != declared
+        {
+            return Err(CqlError::semantic(
+                CQL0103,
+                format!(
+                    "included library `{included_name}` requested version '{requested}' but declares '{declared}'"
+                ),
+            ));
+        }
         converter.add_included_library(&included_name, &included_ast);
 
         if let Some((_, existing)) = compiled.iter().find(|(n, _)| *n == included_name) {
             let existing_version = existing.identifier.version.as_deref();
-            let loaded_version = included_ast
-                .definition
-                .as_ref()
-                .and_then(|definition| definition.version.as_ref())
-                .map(|version| version.version.as_str());
             if existing_version != loaded_version {
                 return Err(CqlError::semantic(
                     CQL0103,
