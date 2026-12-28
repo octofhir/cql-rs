@@ -15,7 +15,7 @@ use octofhir_cql_ast::{
     UnaryOp,
 };
 use octofhir_cql_diagnostics::{
-    CQL0100, CQL0101, CQL0103, CQL0109, CqlError, SourceLocation, Span,
+    CQL0100, CQL0101, CQL0102, CQL0103, CQL0109, CqlError, SourceLocation, Span,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -230,6 +230,8 @@ pub struct AstToElmConverter {
     included: HashMap<String, LibrarySymbols>,
     /// Include alias -> library name (include path)
     include_aliases: HashMap<String, String>,
+    /// Local using identifier -> declared model name.
+    models: HashMap<String, String>,
     /// Data model namespace for unqualified retrieve types (e.g. FHIR)
     model_uri: Option<String>,
     /// Query/function scopes, innermost last
@@ -318,6 +320,7 @@ impl AstToElmConverter {
         library.identifier = identifier;
 
         // Convert usings
+        self.models.clear();
         if !ast_lib.usings.is_empty() {
             library.usings = Some(UsingDefs {
                 defs: ast_lib
@@ -486,10 +489,28 @@ impl AstToElmConverter {
         }
     }
 
+    fn resolve_model<'a>(&'a self, qualifier: &'a str) -> &'a str {
+        if qualifier == "System" {
+            return qualifier;
+        }
+        if let Some(model) = self.models.get(qualifier) {
+            return model;
+        }
+        self.report(
+            CqlError::semantic(
+                CQL0102,
+                format!("model `{qualifier}` is not declared in this library"),
+            ),
+            None,
+        );
+        // Preserve the original qualifier in the best-effort ELM.
+        qualifier
+    }
+
     /// ELM type name for a model type: `{http://hl7.org/fhir}Condition` for
     /// FHIR types, the bare name otherwise.
     fn qualified_type_name(&self, namespace: Option<&str>, name: &str) -> String {
-        match namespace {
+        match namespace.map(|ns| self.resolve_model(ns)) {
             Some("FHIR") | Some("QICore") => format!("{{{FHIR_MODEL_URI}}}{name}"),
             Some("System") => format!("{{urn:hl7-org:elm-types:r1}}{name}"),
             Some(other) => format!("{{{other}}}{name}"),
@@ -869,17 +890,17 @@ impl AstToElmConverter {
     }
 
     /// Convert using definition
-    fn convert_using(&self, using: &ast::UsingDefinition) -> UsingDef {
+    fn convert_using(&mut self, using: &ast::UsingDefinition) -> UsingDef {
         let uri = match using.model.name.as_str() {
             "FHIR" => FHIR_MODEL_URI.to_string(),
             "System" => "urn:hl7-org:elm-types:r1".to_string(),
             other => format!("urn:hl7-org:elm-modelinfo:{other}"),
         };
+        let local_identifier = &using.alias.as_ref().unwrap_or(&using.model).name;
+        self.models
+            .insert(local_identifier.clone(), using.model.name.clone());
         UsingDef {
-            local_identifier: using
-                .alias
-                .as_ref()
-                .map_or_else(|| using.model.name.clone(), |a| a.name.clone()),
+            local_identifier: local_identifier.clone(),
             uri,
             version: using.version.as_ref().map(|v| v.version.clone()),
             annotation: None,
@@ -1087,7 +1108,10 @@ impl AstToElmConverter {
     pub fn convert_type_specifier(&self, ts: &ast::TypeSpecifier) -> TypeSpecifier {
         match ts {
             ast::TypeSpecifier::Named(named) => TypeSpecifier::Named(NamedTypeSpecifier {
-                namespace: named.namespace.clone(),
+                namespace: named
+                    .namespace
+                    .as_deref()
+                    .map(|ns| self.resolve_model(ns).to_owned()),
                 name: named.name.clone(),
             }),
             ast::TypeSpecifier::List(list) => TypeSpecifier::List(ListTypeSpecifier {
@@ -2303,7 +2327,7 @@ impl AstToElmConverter {
         match ts {
             ast::TypeSpecifier::Named(named) => {
                 if let Some(ns) = &named.namespace {
-                    format!("{{{}}}{}", ns, named.name)
+                    format!("{{{}}}{}", self.resolve_model(ns), named.name)
                 } else {
                     named.name.clone()
                 }
