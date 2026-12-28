@@ -50,6 +50,7 @@ cli = [
 ]
 
 [dev-dependencies]
+octofhir-fhir-model = { workspace = true }
 rstest = { workspace = true }
 pretty_assertions = { workspace = true }
 proptest = { workspace = true }

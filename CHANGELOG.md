@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8] - 2026-12-28
+
+### Fixed
+
+- Report unresolved value sets and terminology or retrieval failures during evaluation, including inside `exists` and `not exists` ([#4](https://github.com/octofhir/cql-rs/issues/4)).
+- Preserve declared value set versions for membership, retrieves and CLI warnings. Reject unsupported retrieve filters before calling the underlying retriever.
+
+### Added
+
+- Fallible provider methods `try_in_value_set`, `try_expand_value_set` and `try_retrieve` with defaults for existing implementations. Legacy membership returning `None` now raises `ValueSetNotFound`.
+
 ## [0.2.7] - 2026-12-23
 
 ### Fixed

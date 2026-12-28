@@ -268,8 +268,13 @@ cargo test -p octofhir-cql --test cqframework_spec_tests -- --nocapture
 - **FHIR typing without StructureDefinitions.** The FHIR mapping uses element names and value shapes.
   A `string` element whose value looks like a `dateTime` with a time part is read as a `DateTime`.
 - **Terminology is local.** The in-memory provider knows enumerated value sets (`expansion` or
-  `compose.include.concept`); `filter`-based definitions are not evaluated, and value set versions are
-  not checked. Other terminology services plug in through `TerminologyProvider`.
+  `compose.include.concept`). It does not evaluate `filter`-based definitions. Declared versions use
+  `url|version` for lookup. An unresolved value set raises an evaluation error. A resolved empty
+  expansion matches no codes.
+  Custom providers can override `try_in_value_set`, `try_expand_value_set` and `try_retrieve` to
+  report errors. Legacy `in_value_set` returning `None` raises `ValueSetNotFound`. Return `Ok(None)`
+  from `try_in_value_set` for an unsupported operand or from `try_expand_value_set` to let the
+  data provider resolve the reference.
 - **No measure scoring.** The engine evaluates CQL definitions. It does not process `Measure`
   resources or produce `MeasureReport`s.
 - **Not yet supported:** related-context retrieves (`[Mother -> Observation]` parses but is evaluated

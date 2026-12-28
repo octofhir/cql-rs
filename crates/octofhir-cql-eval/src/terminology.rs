@@ -4,6 +4,7 @@
 //! for CQL terminology operations (InValueSet, InCodeSystem, etc.)
 
 use crate::context::TerminologyProvider as EvalTerminologyProvider;
+use crate::{EvalError, EvalResult};
 use octofhir_cql_types::{CqlCode, CqlValue};
 use octofhir_fhir_model::TerminologyProvider as FhirTerminologyProvider;
 use std::sync::Arc;
@@ -25,16 +26,25 @@ impl TerminologyAdapter {
     }
 }
 
+fn terminology_error(id: &str, err: impl std::fmt::Display) -> EvalError {
+    EvalError::TerminologyError {
+        message: format!("{id}: {err}"),
+    }
+}
+
 impl EvalTerminologyProvider for TerminologyAdapter {
     fn in_value_set(&self, code: &CqlValue, value_set_id: &str) -> Option<bool> {
+        self.try_in_value_set(code, value_set_id).ok().flatten()
+    }
+
+    fn try_in_value_set(&self, code: &CqlValue, value_set_id: &str) -> EvalResult<Option<bool>> {
         // A Concept is in the value set if any of its codes is.
         let codes: Vec<&CqlCode> = match code {
             CqlValue::Code(c) => vec![c],
             CqlValue::Concept(concept) => concept.codes.iter().collect(),
-            _ => return None,
+            _ => return Ok(None),
         };
 
-        let mut unknown = false;
         for cql_code in codes {
             let result = crate::blocking::block_on(self.provider.validate_code_vs(
                 value_set_id,
@@ -42,14 +52,13 @@ impl EvalTerminologyProvider for TerminologyAdapter {
                 &cql_code.code,
                 cql_code.display.as_deref(),
             ))
-            .and_then(Result::ok);
-            match result {
-                Some(validation) if validation.result => return Some(true),
-                Some(_) => {}
-                None => unknown = true,
+            .ok_or_else(|| terminology_error(value_set_id, "could not run validation"))?
+            .map_err(|err| terminology_error(value_set_id, err))?;
+            if result.result {
+                return Ok(Some(true));
             }
         }
-        if unknown { None } else { Some(false) }
+        Ok(Some(false))
     }
 
     fn in_code_system(&self, code: &CqlValue, code_system_id: &str) -> Option<bool> {
@@ -63,9 +72,15 @@ impl EvalTerminologyProvider for TerminologyAdapter {
     }
 
     fn expand_value_set(&self, value_set_id: &str) -> Option<Vec<CqlValue>> {
+        self.try_expand_value_set(value_set_id).ok().flatten()
+    }
+
+    fn try_expand_value_set(&self, value_set_id: &str) -> EvalResult<Option<Vec<CqlValue>>> {
         let expansion =
-            crate::blocking::block_on(self.provider.expand_valueset(value_set_id, None))?.ok()?;
-        Some(
+            crate::blocking::block_on(self.provider.expand_valueset(value_set_id, None))
+                .ok_or_else(|| terminology_error(value_set_id, "could not run expansion"))?
+                .map_err(|err| terminology_error(value_set_id, err))?;
+        Ok(Some(
             expansion
                 .contains
                 .into_iter()
@@ -78,7 +93,7 @@ impl EvalTerminologyProvider for TerminologyAdapter {
                     })
                 })
                 .collect(),
-        )
+        ))
     }
 
     fn lookup_display(&self, code: &CqlValue) -> Option<String> {

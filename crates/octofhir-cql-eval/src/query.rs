@@ -501,7 +501,7 @@ impl CqlEngine {
             Some(codes_expr) => {
                 let value = self.evaluate(codes_expr, ctx)?;
                 Some(match codes_expr.as_ref() {
-                    Expression::ValueSetRef(_) => self.expand_value_set_value(value, ctx),
+                    Expression::ValueSetRef(_) => self.expand_value_set_value(value, ctx)?,
                     _ => value,
                 })
             }
@@ -521,7 +521,7 @@ impl CqlEngine {
             .ok_or_else(|| EvalError::internal("No data provider configured for retrieve"))?;
 
         // Perform the retrieve
-        let results = provider.retrieve(
+        let results = provider.try_retrieve(
             &retrieve.data_type,
             ctx.context_type.as_deref(),
             ctx.context_value.as_ref(),
@@ -530,23 +530,24 @@ impl CqlEngine {
             codes.as_ref(),
             retrieve.date_property.as_deref(),
             date_range.as_ref(),
-        );
+        )?;
 
         Ok(CqlValue::List(CqlList::from_elements(results)))
     }
 
-    /// Expand a value set reference value into a list of codes using the
-    /// terminology provider; returns the reference unchanged if it cannot be
-    /// expanded.
-    fn expand_value_set_value(&self, value: CqlValue, ctx: &EvaluationContext) -> CqlValue {
-        let expansion = crate::references::TerminologyId::from_value(&value).and_then(|vs| {
-            ctx.terminology_provider()
-                .and_then(|provider| provider.expand_value_set(&vs.id))
-        });
-        match expansion {
-            Some(codes) => CqlValue::List(CqlList::from_elements(codes)),
-            None => value,
+    /// Delegate to the data provider only when expansion is unavailable.
+    fn expand_value_set_value(
+        &self,
+        value: CqlValue,
+        ctx: &EvaluationContext,
+    ) -> EvalResult<CqlValue> {
+        if let Some(provider) = ctx.terminology_provider()
+            && let Some(vs) = crate::TerminologyId::from_value(&value)
+            && let Some(codes) = provider.try_expand_value_set(&vs.canonical())?
+        {
+            return Ok(CqlValue::List(CqlList::from_elements(codes)));
         }
+        Ok(value)
     }
 
     /// Evaluate a Tuple expression

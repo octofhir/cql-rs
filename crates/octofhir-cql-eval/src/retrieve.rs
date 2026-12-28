@@ -4,6 +4,7 @@
 //! for evaluating CQL Retrieve expressions.
 
 use crate::context::DataProvider;
+use crate::{EvalError, EvalResult, TerminologyId};
 use octofhir_cql_model::DataRetriever;
 use octofhir_cql_types::{CqlCode, CqlValue};
 use std::sync::Arc;
@@ -40,28 +41,40 @@ impl DataProvider for DataRetrieverAdapter {
         data_type: &str,
         _context_type: Option<&str>,
         _context_value: Option<&CqlValue>,
-        template_id: Option<&str>,
+        _template_id: Option<&str>,
         code_property: Option<&str>,
         codes: Option<&CqlValue>,
         date_property: Option<&str>,
         date_range: Option<&CqlValue>,
     ) -> Vec<CqlValue> {
-        // Convert codes from CqlValue to Vec<CqlCode>
-        let code_list = codes.and_then(|c| match c {
-            CqlValue::Code(code) => Some(vec![code.clone()]),
-            CqlValue::List(list) => {
-                let codes: Option<Vec<CqlCode>> = list
-                    .elements
-                    .iter()
-                    .map(|v| match v {
-                        CqlValue::Code(c) => Some(c.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                codes
-            }
-            _ => None,
-        });
+        self.try_retrieve(
+            data_type,
+            _context_type,
+            _context_value,
+            _template_id,
+            code_property,
+            codes,
+            date_property,
+            date_range,
+        )
+        .unwrap_or_default()
+    }
+
+    fn try_retrieve(
+        &self,
+        data_type: &str,
+        _context_type: Option<&str>,
+        _context_value: Option<&CqlValue>,
+        _template_id: Option<&str>,
+        code_property: Option<&str>,
+        codes: Option<&CqlValue>,
+        date_property: Option<&str>,
+        date_range: Option<&CqlValue>,
+    ) -> EvalResult<Vec<CqlValue>> {
+        let code_list = codes.map(filter_codes).transpose()?;
+        if code_list.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(Vec::new());
+        }
 
         // Convert date_range from CqlValue to CqlInterval
         let interval = date_range.and_then(|d| match d {
@@ -70,20 +83,21 @@ impl DataProvider for DataRetrieverAdapter {
         });
 
         // The evaluator is synchronous; drive the async retriever to completion.
-        // Retrieval errors yield no resources (the `DataProvider` contract has no
-        // error channel); implement `DataProvider` directly to surface them.
-        let result = crate::blocking::block_on(self.retriever.retrieve(
+        crate::blocking::block_on(self.retriever.retrieve(
             &self.context,
             data_type,
             code_property,
             code_list.as_deref(),
-            template_id,
+            None, // The ELM template ID is not a value set URL.
             date_property,
             interval.as_ref(),
         ))
-        .and_then(Result::ok);
-
-        result.unwrap_or_default()
+        .ok_or_else(|| EvalError::DataProviderError {
+            message: format!("Could not run retrieve for {data_type}"),
+        })?
+        .map_err(|err| EvalError::DataProviderError {
+            message: format!("{data_type}: {err}"),
+        })
     }
 
     fn get_property(&self, resource: &CqlValue, path: &str) -> Option<CqlValue> {
@@ -93,6 +107,38 @@ impl DataProvider for DataRetrieverAdapter {
             _ => None,
         }
     }
+}
+
+/// Reject an entire filter if any element cannot be represented.
+fn filter_codes(value: &CqlValue) -> EvalResult<Vec<CqlCode>> {
+    fn append(value: &CqlValue, codes: &mut Vec<CqlCode>) -> EvalResult<()> {
+        match value {
+            CqlValue::Code(code) => codes.push(code.clone()),
+            CqlValue::Concept(concept) => codes.extend_from_slice(&concept.codes),
+            CqlValue::List(list) => {
+                for item in list.iter() {
+                    append(item, codes)?;
+                }
+            }
+            _ => {
+                if let Some(vs) = TerminologyId::from_value(value) {
+                    return Err(EvalError::ValueSetNotFound {
+                        name: vs.canonical(),
+                    });
+                }
+                return Err(EvalError::DataProviderError {
+                    message: format!(
+                        "Unsupported retrieve code filter: {}",
+                        value.get_type().name()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+    let mut codes = Vec::new();
+    append(value, &mut codes)?;
+    Ok(codes)
 }
 
 /// Helper to extract codes from a CqlValue (useful for FHIR CodeableConcept structures)

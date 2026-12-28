@@ -209,7 +209,7 @@ impl CqlEngine {
         let value_set_id = if let Some(vs_expr) = &expr.valueset_expression {
             let vs = self.evaluate(vs_expr, ctx)?;
             match TerminologyId::from_value(&vs) {
-                Some(id) => id.id,
+                Some(id) => id.canonical(),
                 None => {
                     return Err(EvalError::type_mismatch(
                         "String or ValueSet",
@@ -218,24 +218,21 @@ impl CqlEngine {
                 }
             }
         } else if let Some(vs_ref) = &expr.valueset {
-            self.resolve_value_set(vs_ref, ctx)?.id
+            self.resolve_value_set(vs_ref, ctx)?.canonical()
         } else {
             return Err(EvalError::internal(
                 "InValueSet expression missing value set",
             ));
         };
 
-        // Use terminology provider
-        if let Some(provider) = ctx.terminology_provider() {
-            let result = provider.in_value_set(&code_value, &value_set_id);
-            match result {
-                Some(b) => Ok(CqlValue::Boolean(b)),
-                None => Ok(CqlValue::Null),
-            }
-        } else {
-            // Without terminology provider, we can't verify value set membership
-            Ok(CqlValue::Null)
-        }
+        let provider = ctx
+            .terminology_provider()
+            .ok_or_else(|| EvalError::TerminologyError {
+                message: format!("No terminology provider configured for {value_set_id}"),
+            })?;
+        Ok(provider
+            .try_in_value_set(&code_value, &value_set_id)?
+            .map_or(CqlValue::Null, CqlValue::Boolean))
     }
 
     /// Evaluate CalculateAge expression

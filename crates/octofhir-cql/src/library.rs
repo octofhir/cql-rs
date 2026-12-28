@@ -171,12 +171,12 @@ impl CompiledLibrary {
         self.unresolved_fhir_helpers
     }
 
-    /// Value set URLs declared by the main and included libraries.
+    /// Value set canonical keys (including any declared version) used by the main and included libraries.
     pub fn value_set_ids(&self) -> Vec<String> {
         std::iter::once(&self.main)
             .chain(self.included.iter().map(|(_, l)| l))
             .flat_map(|lib| lib.value_sets.iter().flat_map(|v| v.defs.iter()))
-            .map(|def| def.id.clone())
+            .map(|def| crate::eval::TerminologyId::from(def).canonical())
             .collect()
     }
 

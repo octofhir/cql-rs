@@ -157,7 +157,7 @@ fn warn_missing_value_sets(library: &CompiledLibrary, data: &InMemoryFhirData) {
     for id in library.value_set_ids() {
         if !data.has_value_set(&id) {
             eprintln!(
-                "{} value set {id} is not in the loaded data: retrieves filtered by it return no resources and membership tests return null",
+                "{} value set {id} is missing from the loaded data. Evaluating a retrieve or membership test that needs it will fail.",
                 "warning:".yellow().bold()
             );
         }

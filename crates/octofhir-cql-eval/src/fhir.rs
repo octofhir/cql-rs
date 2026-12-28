@@ -45,6 +45,7 @@
 
 use crate::context::{DataProvider, TerminologyProvider};
 use crate::operators::comparison::{cql_compare, cql_equivalent};
+use crate::{EvalError, EvalResult, TerminologyId};
 use octofhir_cql_elm::fhir_primary_code_path;
 use octofhir_cql_model::fhir::json::fhir_to_cql;
 use octofhir_cql_types::{CqlCode, CqlValue};
@@ -241,16 +242,26 @@ impl InMemoryFhirData {
     }
 
     /// Codes a terminology filter value stands for.
-    fn filter_codes(&self, codes: &CqlValue) -> Vec<CqlValue> {
+    fn filter_codes(&self, codes: &CqlValue) -> EvalResult<Vec<CqlValue>> {
         match codes {
-            CqlValue::List(list) => list.iter().flat_map(|c| self.filter_codes(c)).collect(),
-            CqlValue::Tuple(t) => t
-                .get("id")
-                .and_then(CqlValue::as_string)
-                .and_then(|id| self.expand_value_set(id))
-                .unwrap_or_default(),
-            CqlValue::Null => Vec::new(),
-            other => vec![other.clone()],
+            CqlValue::List(list) => {
+                let mut result = Vec::new();
+                for item in list.iter() {
+                    result.extend(self.filter_codes(item)?);
+                }
+                Ok(result)
+            }
+            CqlValue::Tuple(_) => {
+                let key = TerminologyId::from_value(codes)
+                    .ok_or_else(|| EvalError::DataProviderError {
+                        message: "Invalid value set filter".into(),
+                    })?
+                    .canonical();
+                self.expand_value_set(&key)
+                    .ok_or(EvalError::ValueSetNotFound { name: key })
+            }
+            CqlValue::Null => Ok(Vec::new()),
+            other => Ok(vec![other.clone()]),
         }
     }
 }
@@ -267,6 +278,30 @@ impl DataProvider for InMemoryFhirData {
         date_property: Option<&str>,
         date_range: Option<&CqlValue>,
     ) -> Vec<CqlValue> {
+        self.try_retrieve(
+            data_type,
+            context_type,
+            context_value,
+            _template_id,
+            code_property,
+            codes,
+            date_property,
+            date_range,
+        )
+        .unwrap_or_default()
+    }
+
+    fn try_retrieve(
+        &self,
+        data_type: &str,
+        context_type: Option<&str>,
+        context_value: Option<&CqlValue>,
+        _template_id: Option<&str>,
+        code_property: Option<&str>,
+        codes: Option<&CqlValue>,
+        date_property: Option<&str>,
+        date_range: Option<&CqlValue>,
+    ) -> EvalResult<Vec<CqlValue>> {
         let resource_type = data_type
             .strip_prefix("{http://hl7.org/fhir}")
             .or_else(|| data_type.strip_prefix("FHIR."))
@@ -279,10 +314,11 @@ impl DataProvider for InMemoryFhirData {
             _ => None,
         };
 
-        let filter = codes.map(|c| self.filter_codes(c));
+        let filter = codes.map(|c| self.filter_codes(c)).transpose()?;
         let code_path = code_property.or_else(|| fhir_primary_code_path(resource_type));
 
-        self.resources(resource_type)
+        Ok(self
+            .resources(resource_type)
             .iter()
             .filter(|resource| {
                 patient_id.is_none_or(|id| self.in_patient_context(resource, resource_type, id))
@@ -300,7 +336,7 @@ impl DataProvider for InMemoryFhirData {
                 _ => true,
             })
             .cloned()
-            .collect()
+            .collect())
     }
 
     fn get_property(&self, _resource: &CqlValue, _path: &str) -> Option<CqlValue> {
@@ -310,6 +346,15 @@ impl DataProvider for InMemoryFhirData {
 }
 
 impl TerminologyProvider for InMemoryFhirData {
+    fn try_in_value_set(&self, code: &CqlValue, value_set_id: &str) -> EvalResult<Option<bool>> {
+        if !self.has_value_set(value_set_id) {
+            return Err(EvalError::ValueSetNotFound {
+                name: value_set_id.to_owned(),
+            });
+        }
+        Ok(self.in_value_set(code, value_set_id))
+    }
+
     fn in_value_set(&self, code: &CqlValue, value_set_id: &str) -> Option<bool> {
         let value_set = self.value_sets.get(value_set_id)?;
         let candidates: Vec<&CqlCode> = match code {

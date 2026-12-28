@@ -12,6 +12,7 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::error::{EvalError, EvalResult};
 use crate::trace::TraceRecorder;
 
 /// Evaluation context for CQL expression execution
@@ -110,11 +111,28 @@ pub trait TerminologyProvider: Send + Sync {
     /// Check if a code is in a value set
     fn in_value_set(&self, code: &CqlValue, value_set_id: &str) -> Option<bool>;
 
+    /// Evaluator entry point. IDs include a declared version as `url|version`.
+    /// Return `Ok(None)` for unsupported operands and an error for unknown sets.
+    /// Legacy providers cannot distinguish the two, so fail closed on ambiguity.
+    fn try_in_value_set(&self, code: &CqlValue, value_set_id: &str) -> EvalResult<Option<bool>> {
+        self.in_value_set(code, value_set_id)
+            .map(Some)
+            .ok_or_else(|| EvalError::ValueSetNotFound {
+                name: value_set_id.to_owned(),
+            })
+    }
+
     /// Check if a code is in a code system
     fn in_code_system(&self, code: &CqlValue, code_system_id: &str) -> Option<bool>;
 
     /// Expand a value set to its codes
     fn expand_value_set(&self, value_set_id: &str) -> Option<Vec<CqlValue>>;
+
+    /// Return `Ok(None)` to delegate resolution to the data provider.
+    /// A successful empty expansion is `Ok(Some(vec![]))`.
+    fn try_expand_value_set(&self, value_set_id: &str) -> EvalResult<Option<Vec<CqlValue>>> {
+        Ok(self.expand_value_set(value_set_id))
+    }
 
     /// Lookup a code's display name
     fn lookup_display(&self, code: &CqlValue) -> Option<String>;
@@ -137,6 +155,32 @@ pub trait DataProvider: Send + Sync {
         date_property: Option<&str>,
         date_range: Option<&CqlValue>,
     ) -> Vec<CqlValue>;
+
+    /// Evaluator entry point. Override to propagate retrieval errors, including
+    /// a value set reference that this provider cannot resolve.
+    #[allow(clippy::too_many_arguments)]
+    fn try_retrieve(
+        &self,
+        data_type: &str,
+        context_type: Option<&str>,
+        context_value: Option<&CqlValue>,
+        template_id: Option<&str>,
+        code_property: Option<&str>,
+        codes: Option<&CqlValue>,
+        date_property: Option<&str>,
+        date_range: Option<&CqlValue>,
+    ) -> EvalResult<Vec<CqlValue>> {
+        Ok(self.retrieve(
+            data_type,
+            context_type,
+            context_value,
+            template_id,
+            code_property,
+            codes,
+            date_property,
+            date_range,
+        ))
+    }
 
     /// Get a property value from a resource
     fn get_property(&self, resource: &CqlValue, path: &str) -> Option<CqlValue>;

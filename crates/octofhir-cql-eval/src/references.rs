@@ -45,7 +45,31 @@ pub struct TerminologyId {
     pub version: Option<String>,
 }
 
+impl From<&octofhir_cql_elm::ValueSetDef> for TerminologyId {
+    fn from(def: &octofhir_cql_elm::ValueSetDef) -> Self {
+        Self {
+            name: def.name.clone(),
+            id: def.id.clone(),
+            version: def.version.clone(),
+        }
+    }
+}
+
 impl TerminologyId {
+    /// Canonical key used by terminology providers for a versioned value set.
+    pub fn canonical(&self) -> String {
+        match &self.version {
+            Some(version) => {
+                let url = self
+                    .id
+                    .split_once('|')
+                    .map_or(self.id.as_str(), |(url, _)| url);
+                format!("{url}|{version}")
+            }
+            None => self.id.clone(),
+        }
+    }
+
     /// Tuple representation `{ name, id, version }`.
     pub fn to_value(&self) -> CqlValue {
         CqlValue::Tuple(CqlTuple::from_elements([
@@ -505,11 +529,7 @@ fn find_value_set(library: &Library, name: &str) -> Option<TerminologyId> {
         .defs
         .iter()
         .find(|d| d.name == name)
-        .map(|d| TerminologyId {
-            name: d.name.clone(),
-            id: d.id.clone(),
-            version: d.version.clone(),
-        })
+        .map(TerminologyId::from)
 }
 
 fn find_code_system(library: &Library, name: &str) -> Option<TerminologyId> {
