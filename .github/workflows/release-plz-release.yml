@@ -64,10 +64,11 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             postfix: linux-arm64
-          - os: macos-latest
+          # Use the Intel pool for both targets to avoid ARM runner shortages.
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             postfix: macos-x64
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             postfix: macos-arm64
           - os: windows-latest
@@ -105,8 +106,19 @@ jobs:
           asset="cql-${{ matrix.postfix }}.exe"
           cp "target/${{ matrix.target }}/release/cql.exe" "dist/${asset}"
           (cd dist && sha256sum "${asset}" > "${asset}.sha256")
+      - name: Verify macOS architecture and ARM signature
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          asset="dist/cql-${{ matrix.postfix }}"
+          if [[ "${{ matrix.target }}" == aarch64-apple-darwin ]]; then
+            lipo "$asset" -verify_arch arm64
+            codesign --verify --strict "$asset"
+          else
+            lipo "$asset" -verify_arch x86_64
+          fi
       - name: Smoke test
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.target != 'aarch64-apple-darwin'
         shell: bash
         run: ./dist/cql-${{ matrix.postfix }}$([ "$RUNNER_OS" = Windows ] && echo .exe) --version
       - name: Attach to the release
