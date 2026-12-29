@@ -8,6 +8,8 @@
 //! library-qualified names and calls keep their library alias. Names that do
 //! not resolve are reported through [`AstToElmConverter::diagnostics`].
 
+mod cycles;
+use cycles::Reference;
 use octofhir_cql_ast::{
     self as ast, AccessModifier as AstAccessModifier, BinaryOp, DateTimeComponent,
     Expression as AstExpression, IntervalOp, Library as AstLibrary, Literal, Query as AstQuery,
@@ -198,7 +200,7 @@ enum SymbolKind {
 struct Scope {
     aliases: HashSet<String>,
     lets: HashSet<String>,
-    operands: HashSet<String>,
+    operands: HashMap<String, TypeSpecifier>,
     /// Inside a `sort by <expression>`: unresolved identifiers are properties
     /// of the element being sorted.
     sort_element: bool,
@@ -242,6 +244,7 @@ pub struct AstToElmConverter {
     source: Option<String>,
     /// Resolution problems found during conversion
     diagnostics: RefCell<Vec<CqlError>>,
+    references: RefCell<Option<Vec<Reference>>>,
 }
 
 impl AstToElmConverter {
@@ -418,6 +421,7 @@ impl AstToElmConverter {
         // Convert statements (expression and function definitions)
         let mut defs: Vec<ExpressionDef> = Vec::new();
         let mut defined = HashSet::new();
+        let mut dependencies = Vec::new();
         for stmt in &ast_lib.statements {
             let (name, is_function) = match &stmt.inner {
                 Statement::ExpressionDef(def) => (&def.name.name, false),
@@ -430,11 +434,15 @@ impl AstToElmConverter {
                 );
             }
             self.enter_definition(name, stmt.span);
+            *self.references.get_mut() = Some(Vec::new());
             let mut def = self.convert_statement(&stmt.inner);
+            dependencies.push(self.references.take().unwrap_or_default());
             def.locator = self.locator(stmt.span);
             defs.push(def);
         }
         *self.current_definition.borrow_mut() = None;
+
+        self.check_cycles(ast_lib, &defs, dependencies);
 
         // `context Patient` implicitly defines `Patient` as the single resource
         // of the context type: `define Patient: singleton from [Patient]`.
@@ -586,7 +594,7 @@ impl AstToElmConverter {
                         name: name.to_string(),
                     });
                 }
-                if scope.operands.contains(name) {
+                if scope.operands.contains_key(name) {
                     return Expression::OperandRef(OperandRef {
                         element,
                         name: name.to_string(),
@@ -596,6 +604,11 @@ impl AstToElmConverter {
         }
 
         if let Some(kind) = self.symbols.lookup(name) {
+            if kind == SymbolKind::Expression
+                && let Some(refs) = self.references.borrow_mut().as_mut()
+            {
+                refs.push(Reference::Expression(name.to_string()));
+            }
             return Self::symbol_ref(kind, None, name);
         }
 
@@ -622,10 +635,9 @@ impl AstToElmConverter {
 
     /// Whether `name` is a query alias, let or operand in an enclosing scope.
     fn is_local(&self, name: &str) -> bool {
-        self.scopes
-            .borrow()
-            .iter()
-            .any(|s| s.aliases.contains(name) || s.lets.contains(name) || s.operands.contains(name))
+        self.scopes.borrow().iter().any(|s| {
+            s.aliases.contains(name) || s.lets.contains(name) || s.operands.contains_key(name)
+        })
     }
 
     /// Resolve `library.name` where `library` is an include alias.
@@ -806,6 +818,44 @@ impl AstToElmConverter {
     }
 
     fn function_ref(&self, library: Option<&str>, name: &str, operands: Operands) -> Expression {
+        let symbols = match library {
+            None => Some(&self.symbols),
+            Some(alias) => self
+                .include_aliases
+                .get(alias)
+                .and_then(|path| self.included.get(path)),
+        };
+        // Preserve static operand types (especially casts of null) when known.
+        let signature = symbols
+            .filter(|s| s.has_function(name, operands.len(), false))
+            .and_then(|_| {
+                operands
+                    .iter()
+                    .map(|op| match op.as_ref() {
+                        Expression::As(cast) => cast.as_type_specifier.clone(),
+                        Expression::OperandRef(r) => self
+                            .scopes
+                            .borrow()
+                            .iter()
+                            .rev()
+                            .find_map(|s| s.operands.get(&r.name).cloned()),
+                        Expression::Literal(lit) => Some(TypeSpecifier::Named(
+                            NamedTypeSpecifier::system(lit.value_type.rsplit('}').next()?),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+        if library.is_none()
+            && self.symbols.has_function(name, operands.len(), false)
+            && let Some(refs) = self.references.borrow_mut().as_mut()
+        {
+            refs.push(Reference::Call(
+                name.to_string(),
+                operands.len(),
+                signature.clone(),
+            ));
+        }
         Expression::FunctionRef(FunctionRef {
             element: Element::default(),
             library_name: library.map(str::to_string),
@@ -815,7 +865,7 @@ impl AstToElmConverter {
             } else {
                 Some(operands)
             },
-            signature: None,
+            signature,
         })
     }
 
@@ -1059,8 +1109,21 @@ impl AstToElmConverter {
                 locator: None,
             },
             Statement::FunctionDef(def) => {
+                let operands: Vec<_> = def
+                    .parameters
+                    .iter()
+                    .map(|p| OperandDef {
+                        name: p.name.name.clone(),
+                        operand_type_specifier: Some(
+                            self.convert_type_specifier(&p.type_specifier.inner),
+                        ),
+                    })
+                    .collect();
                 let scope = Scope {
-                    operands: def.parameters.iter().map(|p| p.name.name.clone()).collect(),
+                    operands: operands
+                        .iter()
+                        .filter_map(|p| Some((p.name.clone(), p.operand_type_specifier.clone()?)))
+                        .collect(),
                     ..Scope::default()
                 };
                 let body = def.body.as_ref().map(|e| {
@@ -1076,17 +1139,7 @@ impl AstToElmConverter {
                         .return_type
                         .as_ref()
                         .map(|ts| self.convert_type_specifier(&ts.inner)),
-                    operand: Some(
-                        def.parameters
-                            .iter()
-                            .map(|p| OperandDef {
-                                name: p.name.name.clone(),
-                                operand_type_specifier: Some(
-                                    self.convert_type_specifier(&p.type_specifier.inner),
-                                ),
-                            })
-                            .collect(),
-                    ),
+                    operand: Some(operands),
                     fluent: def.fluent.then_some(true),
                     external: def.external.then_some(true),
                     annotation: None,
@@ -1149,6 +1202,12 @@ impl AstToElmConverter {
 
     /// Convert expression from AST to ELM
     pub fn convert_expression(&self, expr: &AstExpression) -> Expression {
+        stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+            self.convert_expression_inner(expr)
+        })
+    }
+
+    fn convert_expression_inner(&self, expr: &AstExpression) -> Expression {
         match expr {
             // === Literals ===
             AstExpression::Literal(lit) => self.convert_literal(lit),

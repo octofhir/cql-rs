@@ -497,11 +497,22 @@ impl CqlEngine {
         // Evaluate the terminology filter. A value set is passed to the data
         // provider as its expansion when the terminology provider can expand
         // it, otherwise as the value set reference `{ name, id, version }`.
+        let trace_library = ctx.trace_mut().is_some().then(|| {
+            ctx.current_library()
+                .map_or_else(String::new, |l| l.identifier.id.clone())
+        });
+        let mut value_set = None;
         let codes = match &retrieve.codes {
             Some(codes_expr) => {
                 let value = self.evaluate(codes_expr, ctx)?;
                 Some(match codes_expr.as_ref() {
-                    Expression::ValueSetRef(_) => self.expand_value_set_value(value, ctx)?,
+                    Expression::ValueSetRef(_) => {
+                        // Trace the requested value set, not its potentially large expansion.
+                        if trace_library.is_some() {
+                            value_set = Some(value.clone());
+                        }
+                        self.expand_value_set_value(value, ctx)?
+                    }
                     _ => value,
                 })
             }
@@ -532,6 +543,10 @@ impl CqlEngine {
             date_range.as_ref(),
         )?;
 
+        if let Some(trace) = ctx.trace_mut() {
+            let id = trace_library.as_deref().unwrap_or_default();
+            trace.retrieve(id, retrieve, value_set.or(codes), date_range, results.len());
+        }
         Ok(CqlValue::List(CqlList::from_elements(results)))
     }
 

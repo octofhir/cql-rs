@@ -94,3 +94,54 @@ fn the_limit_cuts_the_events_and_not_the_evaluation() {
     assert_eq!(events.len(), 2);
     assert!(truncated);
 }
+
+#[test]
+fn retrieve_steps_show_filters_and_counts_without_resource_bodies() {
+    use octofhir_cql::eval::fhir::InMemoryFhirData;
+    use std::sync::Arc;
+    let lib = CompiledLibrary::compile(
+        r#"library Repro
+        using FHIR version '4.0.1'
+        codesystem "L": 'http://loinc.org'
+        code "Test": '123' from "L"
+        define Result: exists [Observation: "Test"] and exists [Condition]"#,
+    )
+    .unwrap();
+    let mut data = InMemoryFhirData::new();
+    data.add_json(
+        &serde_json::json!({"resourceType":"Observation","id":"private",
+       "code":{"coding":[{"system":"http://loinc.org","code":"123"}]}}),
+    );
+    let mut ctx = lib.context().with_data_provider(Arc::new(data));
+    ctx.record_trace(TraceRecorder::new(10));
+    assert_eq!(
+        lib.evaluate_definition("Result", &mut ctx).unwrap(),
+        CqlValue::Boolean(false)
+    );
+    let trace = ctx.take_trace().unwrap();
+    let [enter, obs, cond, exit] = trace.events() else {
+        panic!("{trace:?}")
+    };
+    assert_eq!(enter.phase, TracePhase::Enter);
+    assert_eq!(exit.phase, TracePhase::Exit);
+    for (step, ty, count) in [(obs, "Observation", 1), (cond, "Condition", 0)] {
+        assert_eq!(step.phase, TracePhase::Step);
+        assert_eq!(step.depth, 1);
+        assert_eq!(step.library, "Repro");
+        assert_eq!(step.name, format!("{{http://hl7.org/fhir}}{ty}"));
+        assert_eq!(step.variables[0].name, "resultCount");
+        assert_eq!(step.variables[0].value, CqlValue::Long(count));
+        assert!(!format!("{step:?}").contains("private"));
+    }
+    assert_eq!(cond.variables.len(), 1);
+    assert!(
+        obs.variables
+            .iter()
+            .any(|v| v.name == "codeProperty" && v.value == CqlValue::string("code"))
+    );
+    assert!(
+        obs.variables
+            .iter()
+            .any(|v| v.name == "codes" && matches!(v.value, CqlValue::Code(_)))
+    );
+}

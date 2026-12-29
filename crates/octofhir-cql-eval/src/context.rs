@@ -48,6 +48,7 @@ pub struct EvaluationContext {
     max_recursion_depth: usize,
     /// Current recursion depth
     current_recursion_depth: usize,
+    pub(crate) expression_depth: usize,
     /// Terminology service provider
     terminology_provider: Option<Arc<dyn TerminologyProvider>>,
     /// Data retrieval provider
@@ -207,6 +208,7 @@ impl EvaluationContext {
             expression_cache: RwLock::new(HashMap::new()),
             max_recursion_depth: 100,
             current_recursion_depth: 0,
+            expression_depth: 0,
             terminology_provider: None,
             data_provider: None,
             trace: None,
@@ -388,6 +390,16 @@ impl EvaluationContext {
     /// Get the main library as a cloned Arc (useful for avoiding borrow conflicts)
     pub fn main_library_arc(&self) -> Option<Arc<Library>> {
         self.main_library.clone()
+    }
+
+    /// Look up by identifier directly, independent of aliases in the current scope.
+    pub(crate) fn registered_library(&self, library: &Library) -> Option<Arc<Library>> {
+        let id = &library.identifier;
+        self.main_library
+            .iter()
+            .chain(self.libraries.get(&id.id))
+            .find(|lib| lib.identifier.id == id.id && lib.identifier.version == id.version)
+            .cloned()
     }
 
     /// Get a library by name

@@ -25,8 +25,8 @@ use crate::error::{EvalError, EvalResult};
 use crate::operators::type_ops::value_is_type;
 use crate::trace::TraceVariable;
 use octofhir_cql_elm::{
-    CodeRef, CodeSystemRef, ConceptRef, ExpressionDef, ExpressionRef, FunctionRef, Library,
-    ParameterRef, TypeSpecifier, ValueSetRef,
+    CodeRef, CodeSystemRef, ConceptRef, Expression, ExpressionDef, ExpressionRef, FunctionRef,
+    Library, ParameterRef, TypeSpecifier, ValueSetRef,
 };
 use octofhir_cql_types::{CqlCode, CqlConcept, CqlInterval, CqlList, CqlTuple, CqlValue};
 use std::sync::Arc;
@@ -303,7 +303,7 @@ impl CqlEngine {
             let library = library.ok_or_else(|| EvalError::UndefinedLibrary {
                 name: alias.to_string(),
             })?;
-            return match select_function(&library, &r.name, &args) {
+            return match select_function(&library, r, &args)? {
                 Some(def) => self.invoke_function(library.clone(), def, args, ctx),
                 None => Err(EvalError::undefined_function(qualified(
                     Some(alias),
@@ -314,7 +314,7 @@ impl CqlEngine {
 
         // Functions of the current library first (they may shadow system functions).
         if let Some(library) = ctx.current_library()
-            && let Some(def) = select_function(&library, &r.name, &args)
+            && let Some(def) = select_function(&library, r, &args)?
         {
             return self.invoke_function(library.clone(), def, args, ctx);
         }
@@ -333,7 +333,7 @@ impl CqlEngine {
         {
             for include in &includes.defs {
                 if let Some(included) = ctx.resolve_included(&include.local_identifier)
-                    && let Some(def) = select_function(&included, &r.name, &args)
+                    && let Some(def) = select_function(&included, r, &args)?
                 {
                     return self.invoke_function(included.clone(), def, args, ctx);
                 }
@@ -546,53 +546,92 @@ fn find_code_system(library: &Library, name: &str) -> Option<TerminologyId> {
         })
 }
 
-/// Pick the overload of `name` that accepts `args`: same arity, and when
-/// several overloads share the arity, the first whose declared operand types
-/// match the argument values.
+/// Rank equal-arity overloads without using declaration order to break ties.
 fn select_function<'l>(
     library: &'l Library,
-    name: &str,
+    call: &FunctionRef,
     args: &[CqlValue],
-) -> Option<&'l ExpressionDef> {
-    let candidates: Vec<&ExpressionDef> = library
+) -> EvalResult<Option<&'l ExpressionDef>> {
+    let mut candidates = library
         .statements
-        .as_ref()?
-        .defs
         .iter()
-        .filter(|d| d.is_function() && d.name == name && d.arity() == args.len())
-        .collect();
-    match candidates.as_slice() {
-        [] => None,
-        [only] => Some(only),
-        _ => candidates
-            .iter()
-            .copied()
-            .find(|d| {
-                d.operand.iter().flatten().zip(args).all(|(operand, arg)| {
-                    arg.is_null()
-                        || operand
-                            .operand_type_specifier
-                            .as_ref()
-                            .is_none_or(|ts| operand_accepts(ts, arg))
-                })
-            })
-            .or(candidates.first().copied()),
+        .flat_map(|s| &s.defs)
+        .filter(|d| d.is_function() && d.name == call.name && d.arity() == args.len())
+        .peekable();
+    let Some(first) = candidates.next() else {
+        return Ok(None);
+    };
+    if candidates.peek().is_none() {
+        return Ok(Some(first));
     }
+    let mut best = None;
+    let mut minimum = usize::MAX;
+    let mut tied = false;
+    for def in std::iter::once(first).chain(candidates) {
+        let cost: Option<usize> = def
+            .operand
+            .iter()
+            .flatten()
+            .zip(args)
+            .enumerate()
+            .map(|(i, (operand, arg))| {
+                let Some(target) = &operand.operand_type_specifier else {
+                    return Some(1);
+                };
+                if let Some(source) = call.signature.as_ref().and_then(|types| types.get(i)) {
+                    return target.conversion_cost(source);
+                }
+                // An ELM signature is all-or-nothing. A cast still carries its
+                // type when another operand has to be resolved dynamically.
+                if let Some(expr) = call.operand.as_ref().and_then(|args| args.get(i))
+                    && let Expression::As(cast) = expr.as_ref()
+                    && let Some(source) = &cast.as_type_specifier
+                {
+                    return target.conversion_cost(source);
+                }
+                operand_cost(target, arg)
+            })
+            .sum();
+        let Some(cost) = cost else { continue };
+        if cost < minimum {
+            best = Some(def);
+            minimum = cost;
+            tied = false;
+        } else if cost == minimum {
+            tied = true;
+        }
+    }
+    if tied || best.is_none() {
+        return Err(EvalError::invalid_operand(
+            &call.name,
+            if tied {
+                "ambiguous overload"
+            } else {
+                "no matching overload"
+            },
+        ));
+    }
+    Ok(best)
 }
 
-/// Whether a value can be passed for an operand declared with `ts`.
-fn operand_accepts(ts: &TypeSpecifier, value: &CqlValue) -> bool {
-    match ts {
-        TypeSpecifier::Named(named) if matches!(named.namespace.as_deref(), Some("FHIR")) => {
-            // FHIR-typed operands accept the raw structure or its system form.
-            true
-        }
-        TypeSpecifier::Choice(choice) => choice.choice.iter().any(|t| operand_accepts(t, value)),
-        _ => {
-            value_is_type(value, ts)
-                || matches!((ts, value), (TypeSpecifier::Named(n), CqlValue::Integer(_)) if n.name == "Decimal")
-        }
+fn operand_cost(target: &TypeSpecifier, value: &CqlValue) -> Option<usize> {
+    if value.is_null() {
+        return Some(0);
     }
+    if let TypeSpecifier::Choice(choice) = target {
+        return choice
+            .choice
+            .iter()
+            .filter_map(|t| operand_cost(t, value))
+            .min();
+    }
+    if !value_is_type(value, target) {
+        return None;
+    }
+    let conversion = matches!(target, TypeSpecifier::Named(n) if
+        matches!(n.name.as_str(), "Any" | "Resource" | "DomainResource")
+        || (matches!(value,CqlValue::Integer(_)) && matches!(n.name.as_str(),"Long" | "Decimal" | "decimal")));
+    Some(usize::from(conversion))
 }
 
 /// System-value implementation of the FHIRHelpers conversion functions.

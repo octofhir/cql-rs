@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+stacker.workspace = true
 octofhir-cql-ast = { workspace = true }
 octofhir-cql-diagnostics = { workspace = true }
 serde = { workspace = true }

@@ -414,7 +414,7 @@ pub enum AccessModifier {
 // ============================================================================
 
 /// Type specifier
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum TypeSpecifier {
     /// Named type
@@ -434,8 +434,41 @@ pub enum TypeSpecifier {
     Choice(ChoiceTypeSpecifier),
 }
 
+impl TypeSpecifier {
+    /// Cost of passing a statically typed argument to this operand.
+    pub fn conversion_cost(&self, argument: &Self) -> Option<usize> {
+        if self == argument {
+            return Some(0);
+        }
+        if let Self::Choice(choice) = self {
+            return choice
+                .choice
+                .iter()
+                .filter_map(|t| t.conversion_cost(argument))
+                .min();
+        }
+        let (Self::Named(target), Self::Named(source)) = (self, argument) else {
+            return None;
+        };
+        let target_ns = target.namespace.as_deref().unwrap_or("System");
+        let source_ns = source.namespace.as_deref().unwrap_or("System");
+        if target_ns == "System" && target.name == "Any" {
+            return Some(1);
+        }
+        if target_ns != source_ns {
+            return None;
+        }
+        match (target_ns, target.name.as_str(), source.name.as_str()) {
+            (_, a, b) if a == b => Some(0),
+            ("System", "Decimal" | "Long", "Integer") => Some(1),
+            ("FHIR", "decimal", "integer") => Some(1),
+            _ => None,
+        }
+    }
+}
+
 /// Named type specifier
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NamedTypeSpecifier {
     /// Namespace
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -463,7 +496,7 @@ impl NamedTypeSpecifier {
 }
 
 /// List type specifier
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListTypeSpecifier {
     /// Element type
@@ -471,7 +504,7 @@ pub struct ListTypeSpecifier {
 }
 
 /// Interval type specifier
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IntervalTypeSpecifier {
     /// Point type
@@ -479,14 +512,14 @@ pub struct IntervalTypeSpecifier {
 }
 
 /// Tuple type specifier
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TupleTypeSpecifier {
     /// Elements
     pub element: Vec<TupleElementDefinition>,
 }
 
 /// Tuple element definition
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TupleElementDefinition {
     /// Name
@@ -497,7 +530,7 @@ pub struct TupleElementDefinition {
 }
 
 /// Choice type specifier
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChoiceTypeSpecifier {
     /// Choice types
     pub choice: Vec<TypeSpecifier>,

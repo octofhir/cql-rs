@@ -85,17 +85,11 @@ impl CqlEngine {
         self.evaluate_definition(library, name, ctx)
     }
 
-    /// The shared handle for `library`: the context's main library when it has
-    /// the same identifier (id and version), otherwise a new handle, which
-    /// also becomes the main library if the context has none.
+    /// Reuse registered libraries, including direct calls into an include.
     fn shared_library(library: &Library, ctx: &mut EvaluationContext) -> Arc<Library> {
-        if let Some(main) = ctx.main_library_arc()
-            && main.identifier.id == library.identifier.id
-            && main.identifier.version == library.identifier.version
-        {
-            return main;
-        }
-        let shared = Arc::new(library.clone());
+        let shared = ctx
+            .registered_library(library)
+            .unwrap_or_else(|| Arc::new(library.clone()));
         if ctx.main_library().is_none() {
             ctx.set_main_library(shared.clone());
         }
@@ -106,12 +100,31 @@ impl CqlEngine {
     ///
     /// This dispatches to the appropriate evaluation method based on expression type.
     pub fn evaluate(&self, expr: &Expression, ctx: &mut EvaluationContext) -> EvalResult<CqlValue> {
-        // Check recursion limit
-        if !ctx.enter_recursion() {
+        // Operator nesting is independent of the caller's recursion budget.
+        let call = matches!(
+            expr,
+            Expression::ExpressionRef(_) | Expression::FunctionRef(_) | Expression::ParameterRef(_)
+        );
+        if ctx.expression_depth >= 1024 || (call && !ctx.enter_recursion()) {
             return Err(EvalError::RecursionLimit);
         }
+        ctx.expression_depth += 1;
+        let result = stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+            self.evaluate_inner(expr, ctx)
+        });
+        ctx.expression_depth -= 1;
+        if call {
+            ctx.exit_recursion();
+        }
+        result
+    }
 
-        let result = match expr {
+    fn evaluate_inner(
+        &self,
+        expr: &Expression,
+        ctx: &mut EvaluationContext,
+    ) -> EvalResult<CqlValue> {
+        match expr {
             // === Literals ===
             Expression::Null(_) => Ok(CqlValue::Null),
             Expression::Literal(lit) => self.eval_literal(lit),
@@ -331,10 +344,7 @@ impl CqlEngine {
 
             // === Message ===
             Expression::Message(e) => self.eval_message(e, ctx),
-        };
-
-        ctx.exit_recursion();
-        result
+        }
     }
 
     // =========================================================================
@@ -542,4 +552,23 @@ fn structured_property(value: &CqlValue, path: &str) -> Option<CqlValue> {
         (CqlValue::Concept(c), "display" | "text") => text(&c.display),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuse_registered_include_only_for_matching_versions() {
+        let mut ctx = EvaluationContext::new();
+        let main = Arc::new(Library::new("Main", None::<String>));
+        let shared = Arc::new(Library::new("Shared", Some("1")));
+        ctx.set_main_library(main.clone());
+        ctx.add_library_arc("Shared", shared.clone());
+        let handle = CqlEngine::shared_library(&shared, &mut ctx);
+        assert!(Arc::ptr_eq(&handle, &shared));
+        let other = CqlEngine::shared_library(&Library::new("Shared", Some("2")), &mut ctx);
+        assert_eq!(other.identifier.version.as_deref(), Some("2"));
+        assert!(Arc::ptr_eq(&ctx.main_library_arc().unwrap(), &main));
+    }
 }

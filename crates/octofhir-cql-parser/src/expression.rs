@@ -27,6 +27,24 @@ use winnow::combinator::{alt, opt, separated};
 use winnow::error::ContextError;
 use winnow::prelude::*;
 
+// Bound unbalanced trees even on platforms where stack growth is available:
+// downstream consumers (including derived Drop) may still walk them recursively.
+const MAX_CHAIN: usize = 256;
+
+fn nested<T>(parse: impl FnOnce() -> PResult<T>) -> PResult<T> {
+    thread_local! {
+        static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let depth = DEPTH.get();
+    if depth >= MAX_CHAIN {
+        return Err(ContextError::new());
+    }
+    DEPTH.set(depth + 1);
+    let result = stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, parse);
+    DEPTH.set(depth);
+    result
+}
+
 /// Parse a CQL expression (entry point) - returns expression with spans
 /// Note: Span tracking is currently placeholder (0, 0) - proper span tracking
 /// can be added later when needed.
@@ -37,6 +55,10 @@ pub fn expression_parser<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expressio
 /// Parse expression without proper span tracking (placeholder spans)
 /// This is the top-level expression parser that tries query expressions first.
 fn expression_with_dummy_spans<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
+    nested(|| expression_with_dummy_spans_inner(input))
+}
+
+fn expression_with_dummy_spans_inner<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     ws.parse_next(input)?;
     // Only try query_expression when input starts with patterns that could be queries:
     // - "from" keyword for multi-source queries
@@ -78,6 +100,10 @@ fn dummy_span<T>(inner: T) -> Spanned<T> {
 /// Parse a type specifier: named (`Integer`, `FHIR.Patient`), `List<T>`,
 /// `Interval<T>`, `Choice<T1, T2, ...>` and `Tuple { name Type, ... }`.
 pub fn type_specifier_parser<'a>(input: &mut Input<'a>) -> PResult<TypeSpecifier> {
+    nested(|| type_specifier_parser_inner(input))
+}
+
+fn type_specifier_parser_inner<'a>(input: &mut Input<'a>) -> PResult<TypeSpecifier> {
     let type_name = identifier_or_keyword_parser(input)?;
     let name = type_name.name.clone();
     let lower_name = name.to_lowercase();
@@ -156,6 +182,10 @@ pub fn type_specifier_parser<'a>(input: &mut Input<'a>) -> PResult<TypeSpecifier
 
 /// Parse implies expression (lowest precedence, right-associative)
 fn implies_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
+    nested(|| implies_expression_inner(input))
+}
+
+fn implies_expression_inner<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = or_expression(input)?;
 
     if padded_keyword("implies").parse_next(input).is_ok() {
@@ -170,59 +200,79 @@ fn implies_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>>
     Ok(left)
 }
 
-/// Parse or/xor expression
-fn or_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
-    let mut left = and_expression(input)?;
+/// Group runs of the same associative boolean operator into balanced trees.
+/// Keep source order, and fold mixed or/xor runs from the left.
+fn logical_chain<'a>(
+    input: &mut Input<'a>,
+    term: fn(&mut Input<'a>) -> PResult<Spanned<Expression>>,
+    operator: fn(&mut Input<'a>) -> Option<BinaryOp>,
+) -> PResult<Spanned<Expression>> {
+    fn group(op: BinaryOp, terms: Vec<Spanned<Expression>>) -> Spanned<Expression> {
+        fn build(
+            op: BinaryOp,
+            terms: &mut impl Iterator<Item = Spanned<Expression>>,
+            len: usize,
+        ) -> Spanned<Expression> {
+            if len == 1 {
+                return terms.next().expect("one term per leaf");
+            }
+            let left = build(op, terms, len / 2);
+            let right = build(op, terms, len - len / 2);
+            binary(op, left, right)
+        }
+        let len = terms.len();
+        build(op, &mut terms.into_iter(), len)
+    }
 
-    loop {
-        let op = if padded_keyword("or").parse_next(input).is_ok() {
+    let first = term(input)?;
+    let Some(mut op) = operator(input) else {
+        return Ok(first);
+    };
+    let mut terms = vec![first, term(input)?];
+    let mut runs = 1;
+    while let Some(next) = operator(input) {
+        if next != op {
+            runs += 1;
+            if runs >= MAX_CHAIN {
+                return Err(ContextError::new());
+            }
+            terms = vec![group(op, terms)];
+            op = next;
+        }
+        terms.push(term(input)?);
+    }
+    Ok(group(op, terms))
+}
+
+fn or_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
+    logical_chain(input, and_expression, |input| {
+        if padded_keyword("or").parse_next(input).is_ok() {
             Some(BinaryOp::Or)
         } else if padded_keyword("xor").parse_next(input).is_ok() {
             Some(BinaryOp::Xor)
         } else {
             None
-        };
-
-        if let Some(op) = op {
-            let right = and_expression(input)?;
-            left = dummy_span(Expression::BinaryOp(BinaryOpExpr {
-                left: Box::new(left),
-                op,
-                right: Box::new(right),
-            }));
-        } else {
-            break;
         }
-    }
-
-    Ok(left)
+    })
 }
 
-/// Parse and expression
 fn and_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
-    let mut left = membership_expression(input)?;
-
-    loop {
-        if padded_keyword("and").parse_next(input).is_ok() {
-            let right = membership_expression(input)?;
-            left = dummy_span(Expression::BinaryOp(BinaryOpExpr {
-                left: Box::new(left),
-                op: BinaryOp::And,
-                right: Box::new(right),
-            }));
-        } else {
-            break;
-        }
-    }
-
-    Ok(left)
+    logical_chain(input, membership_expression, |input| {
+        padded_keyword("and")
+            .parse_next(input)
+            .ok()
+            .map(|_| BinaryOp::And)
+    })
 }
 
 /// Parse membership expression (in, contains, between)
 fn membership_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = equality_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
         let checkpoint = *input;
 
@@ -271,7 +321,10 @@ fn membership_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expressio
 fn equality_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = relational_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
 
         let op = if lit("!=").parse_next(input).is_ok() {
@@ -309,7 +362,10 @@ fn equality_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>
 fn relational_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = interval_operator_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
 
         let op = if lit("<=").parse_next(input).is_ok() {
@@ -379,7 +435,10 @@ fn parse_temporal_precision<'a>(input: &mut Input<'a>) -> PResult<Option<Tempora
 fn interval_operator_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = union_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
         let checkpoint = *input;
 
@@ -1135,7 +1194,10 @@ fn try_parse_timing_phrase<'a>(
 fn union_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = additive_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
         // Support both | symbol and 'union' keyword
         if lit("|").parse_next(input).is_ok() || keyword("union").parse_next(input).is_ok() {
@@ -1176,7 +1238,10 @@ fn union_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
 fn additive_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = multiplicative_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
 
         let op = if lit("+").parse_next(input).is_ok() {
@@ -1211,7 +1276,10 @@ fn additive_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>
 fn multiplicative_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut left = power_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
 
         let op = if lit("*").parse_next(input).is_ok() {
@@ -1245,6 +1313,10 @@ fn multiplicative_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expre
 
 /// Parse power expression (^, right-associative)
 fn power_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
+    nested(|| power_expression_inner(input))
+}
+
+fn power_expression_inner<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let left = type_expression(input)?;
 
     ws.parse_next(input)?;
@@ -1266,7 +1338,10 @@ fn power_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
 fn type_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut base = unary_expression(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
 
         // Parse "as Type" expression
@@ -1329,6 +1404,10 @@ fn type_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
 
 /// Parse unary expression (-, +, not, exists, component extraction)
 fn unary_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
+    nested(|| unary_expression_inner(input))
+}
+
+fn unary_expression_inner<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     ws.parse_next(input)?;
 
     if lit("-").parse_next(input).is_ok() {
@@ -1733,7 +1812,10 @@ fn component_extraction<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression
 fn postfix_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned<Expression>> {
     let mut base = atom(input)?;
 
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         ws.parse_next(input)?;
 
         if lit(".").parse_next(input).is_ok() {
@@ -2641,7 +2723,10 @@ fn qualified_identifier_expression<'a>(input: &mut Input<'a>) -> PResult<Spanned
         .verify(|id: &Identifier| id.quoted || !opens_expression_construct(&id.name))
         .parse_next(input)?;
     let mut expr = dummy_span(Expression::IdentifierRef(IdentifierRef { name: first }));
-    loop {
+    for depth in 0.. {
+        if depth >= MAX_CHAIN {
+            return Err(ContextError::new());
+        }
         let checkpoint = *input;
         ws.parse_next(input)?;
         if lit(".").parse_next(input).is_ok() {

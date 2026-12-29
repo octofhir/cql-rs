@@ -36,6 +36,7 @@ octofhir-fhir-model = { version = "0.1.19", features = ["serde"] }
 octofhir-ucum = { version = "0.9.3", default-features = false, features = ["platform-math"] }
 
 # Core dependencies
+stacker = "0.1.25"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 indexmap = { version = "2.10", features = ["serde"] }

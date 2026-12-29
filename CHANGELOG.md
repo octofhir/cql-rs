@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Resolve model aliases in retrieves and type specifiers and report undeclared model qualifiers with `CQL0102` ([#5](https://github.com/octofhir/cql-rs/issues/5)).
+- Choose the least-converting overload using typed arguments and runtime values. Report ambiguous and unmatched overloads ([#6](https://github.com/octofhir/cql-rs/issues/6)).
+- Balance long boolean chains, bound parser nesting and separate expression depth from the recursion limit ([#7](https://github.com/octofhir/cql-rs/issues/7)).
+- Report circular definitions and recursive functions with `CQL0114` and the reference path ([#8](https://github.com/octofhir/cql-rs/issues/8)).
+- Reuse registered included libraries when evaluating definitions directly ([#9](https://github.com/octofhir/cql-rs/issues/9)).
+
+### Added
+
+- Debug traces include retrieve steps with the data type, filters and `resultCount` ([#10](https://github.com/octofhir/cql-rs/issues/10)).
 
 ## [0.2.8] - 2026-12-28
 

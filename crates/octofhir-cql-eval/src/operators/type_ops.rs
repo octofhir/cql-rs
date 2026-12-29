@@ -1000,6 +1000,29 @@ fn type_display(expr: &AsExpression) -> String {
 /// intervals, `Quantity` as Quantity) and resources as tuples carrying
 /// `resourceType`.
 fn fhir_type_matches(value: &CqlValue, fhir_type: &str) -> bool {
+    if let CqlValue::Tuple(t) = value {
+        if let Some(CqlValue::String(tag)) = t.get("__type") {
+            return tag.rsplit(['}', '.']).next() == Some(fhir_type);
+        }
+        // Untagged FHIR JSON elements retain their fields, not their type name.
+        if t.get("resourceType").is_none() && fhir_type == "Identifier" {
+            return t
+                .get("value")
+                .is_some_and(|v| matches!(v, CqlValue::String(_)))
+                && t.iter().all(|(k, _)| {
+                    matches!(
+                        k.as_str(),
+                        "id" | "extension"
+                            | "use"
+                            | "type"
+                            | "system"
+                            | "value"
+                            | "period"
+                            | "assigner"
+                    )
+                });
+        }
+    }
     match fhir_type {
         "boolean" => matches!(value, CqlValue::Boolean(_)),
         "integer" | "positiveInt" | "unsignedInt" | "integer64" => {

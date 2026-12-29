@@ -2,7 +2,8 @@
 //!
 //! The events are those of the language-neutral debug trace of the FHIR Mapping Language IG
 //! (`debug.md`). The evaluation units of CQL are its definitions and function calls: each has an
-//! `enter` and an `exit` with the value it produced, and `Message()` adds a `step`. A definition
+//! `enter` and an `exit` with the value it produced, and both retrieves and `Message()` add a `step`.
+//! Retrieve steps include filters and a Long `resultCount`, omitting resource bodies. A definition
 //! already evaluated is not entered again. Without a recorder on the context nothing is recorded.
 
 use octofhir_cql_types::CqlValue;
@@ -39,7 +40,7 @@ pub struct TraceEvent {
     pub depth: usize,
     /// The library the unit is in.
     pub library: String,
-    /// The definition or function.
+    /// The definition, function, or retrieved data type.
     pub name: String,
     /// Where it is in the library, as `line:column-line:column`, 1-based.
     pub locator: Option<String>,
@@ -118,6 +119,58 @@ impl TraceRecorder {
                 context_type: "expression",
                 value: value.clone(),
             }],
+            message: None,
+        });
+    }
+
+    pub(crate) fn retrieve(
+        &mut self,
+        library: &str,
+        retrieve: &octofhir_cql_elm::Retrieve,
+        codes: Option<CqlValue>,
+        date_range: Option<CqlValue>,
+        count: usize,
+    ) {
+        if self.events.len() >= self.max_events {
+            self.truncated = true;
+            return;
+        }
+        let mut variables = vec![TraceVariable {
+            name: "resultCount".into(),
+            context_type: "expression",
+            value: CqlValue::Long(count as i64),
+        }];
+        for (name, value) in [
+            (
+                "templateId",
+                retrieve.template_id.as_ref().map(CqlValue::string),
+            ),
+            (
+                "codeProperty",
+                retrieve.code_property.as_ref().map(CqlValue::string),
+            ),
+            ("codes", codes),
+            (
+                "dateProperty",
+                retrieve.date_property.as_ref().map(CqlValue::string),
+            ),
+            ("dateRange", date_range),
+        ] {
+            if let Some(value) = value {
+                variables.push(TraceVariable {
+                    name: name.into(),
+                    context_type: "parameter",
+                    value,
+                });
+            }
+        }
+        self.record(TraceEvent {
+            phase: TracePhase::Step,
+            depth: self.depth,
+            library: library.to_owned(),
+            name: retrieve.data_type.clone(),
+            locator: retrieve.element.locator.clone(),
+            variables,
             message: None,
         });
     }
