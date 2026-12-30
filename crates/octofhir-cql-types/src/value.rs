@@ -657,82 +657,98 @@ impl CqlDateTime {
         })
     }
 
-    /// Parse from ISO 8601 datetime string
-    /// Supports formats like: 2024-01-15T14:30:00.000Z, 2024-01-15T14:30, etc.
-    /// Also handles @ prefix: @2024-01-15T14:30:00.000Z
+    /// Parse a complete ISO 8601 date/time, optionally prefixed with CQL's `@`.
+    /// Partial dates may end in `T`. Fractional seconds are truncated to milliseconds.
     pub fn parse(s: &str) -> Option<Self> {
-        // Strip @ prefix if present (used in CQL/ELM literals)
         let s = s.strip_prefix('@').unwrap_or(s);
-
-        // Handle timezone suffix
-        let (datetime_str, tz_offset) = if let Some(stripped) = s.strip_suffix('Z') {
-            (stripped, Some(0i16))
-        } else if let Some(plus_idx) = s.rfind('+') {
-            if plus_idx > 10 {
-                // Make sure it's a timezone offset, not part of date
-                let tz_str = &s[plus_idx + 1..];
-                let offset = Self::parse_tz_offset(tz_str, false)?;
-                (&s[..plus_idx], Some(offset))
-            } else {
-                (s, None)
-            }
-        } else if let Some(minus_idx) = s.rfind('-') {
-            if minus_idx > 10 {
-                // Make sure it's a timezone offset
-                let tz_str = &s[minus_idx + 1..];
-                let offset = Self::parse_tz_offset(tz_str, true)?;
-                (&s[..minus_idx], Some(offset))
-            } else {
-                (s, None)
-            }
-        } else {
-            (s, None)
-        };
-
-        // Split date and time parts
-        let parts: Vec<&str> = datetime_str.split('T').collect();
-        let date_str = parts.first()?;
-        let time_str = parts.get(1);
-
-        // Parse date portion
-        let date_parts: Vec<&str> = date_str.split('-').collect();
-        let year: i32 = date_parts.first()?.parse().ok()?;
-        let month: Option<u8> = date_parts.get(1).and_then(|s| s.parse().ok());
-        let day: Option<u8> = date_parts.get(2).and_then(|s| s.parse().ok());
-
-        // Parse time portion if present
-        let (hour, minute, second, millisecond) = if let Some(t) = time_str {
-            Self::parse_time_components(t)
-        } else {
-            (None, None, None, None)
-        };
-
-        Some(Self {
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-            millisecond,
-            timezone_offset: tz_offset,
-        })
-    }
-
-    /// Parse timezone offset string like "05:00" or "0500"
-    fn parse_tz_offset(s: &str, negative: bool) -> Option<i16> {
-        let clean = s.replace(':', "");
-        if clean.len() < 2 {
+        let (date, time) = s.split_once('T').unwrap_or((s, ""));
+        let mut parts = date.split('-');
+        let year = parts.next()?;
+        if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        let hours: i16 = clean[..2].parse().ok()?;
-        let mins: i16 = if clean.len() >= 4 {
-            clean[2..4].parse().ok()?
+        let year = year.parse().ok()?;
+        let mut dt = Self::from_date(CqlDate::year_only(year));
+        if let Some(month) = parts.next() {
+            let month = Self::two_digits(month, 1..=12)?;
+            dt.month = Some(month);
+            if let Some(day) = parts.next() {
+                dt.day = Some(Self::two_digits(day, 1..=days_in_month(year, month))?);
+            }
+        }
+        if parts.next().is_some() || year == 0 {
+            return None;
+        }
+        if time.is_empty() {
+            return Some(dt);
+        }
+        // A clock requires a complete calendar date.
+        dt.day?;
+
+        let clock = if let Some(clock) = time.strip_suffix('Z') {
+            dt.timezone_offset = Some(0);
+            clock
+        } else if let Some(index) = time.find(['+', '-']) {
+            let (clock, offset) = time.split_at(index);
+            dt.timezone_offset = Some(Self::parse_tz_offset(offset)?);
+            clock
         } else {
-            0
+            time
         };
-        let offset = hours * 60 + mins;
-        Some(if negative { -offset } else { offset })
+
+        let (clock, fraction) = clock
+            .split_once('.')
+            .map_or((clock, None), |(c, f)| (c, Some(f)));
+        let mut parts = clock.split(':');
+        dt.hour = Some(Self::two_digits(parts.next()?, 0..=23)?);
+        if let Some(minute) = parts.next() {
+            dt.minute = Some(Self::two_digits(minute, 0..=59)?);
+        }
+        if let Some(second) = parts.next() {
+            dt.second = Some(Self::two_digits(second, 0..=59)?);
+        }
+        if parts.next().is_some() {
+            return None;
+        }
+        if let Some(fraction) = fraction {
+            if dt.second.is_none()
+                || fraction.is_empty()
+                || !fraction.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            // FHIR permits arbitrary fractional precision. Validate every digit
+            // before keeping the first three and padding shorter fractions.
+            dt.millisecond = Some(
+                fraction
+                    .bytes()
+                    .chain([b'0'; 2])
+                    .take(3)
+                    .fold(0u16, |ms, digit| ms * 10 + u16::from(digit - b'0')),
+            );
+        }
+        Some(dt)
+    }
+
+    fn two_digits(s: &str, range: std::ops::RangeInclusive<u8>) -> Option<u8> {
+        let [a @ b'0'..=b'9', b @ b'0'..=b'9'] = s.as_bytes() else {
+            return None;
+        };
+        let value = (a - b'0') * 10 + (b - b'0');
+        range.contains(&value).then_some(value)
+    }
+
+    /// Signed offsets must be exactly ±hh:mm or ±hhmm.
+    fn parse_tz_offset(s: &str) -> Option<i16> {
+        let offset = s.strip_prefix(['+', '-'])?;
+        let (hours, minutes) = offset.split_at_checked(2)?;
+        let hours = Self::two_digits(hours, 0..=14)?;
+        let minutes = Self::two_digits(minutes.strip_prefix(':').unwrap_or(minutes), 0..=59)?;
+        if hours == 14 && minutes != 0 {
+            return None;
+        }
+        let total = i16::from(hours) * 60 + i16::from(minutes);
+        Some(if s.starts_with('-') { -total } else { total })
     }
 
     /// Check if this DateTime has any uncertain components
@@ -779,25 +795,6 @@ impl CqlDateTime {
             millisecond: Some(self.millisecond.unwrap_or(999)),
             timezone_offset: self.timezone_offset,
         }
-    }
-
-    /// Parse time components from a time string
-    fn parse_time_components(s: &str) -> (Option<u8>, Option<u8>, Option<u8>, Option<u16>) {
-        // Handle milliseconds
-        let (time_str, ms) = if let Some(dot_idx) = s.find('.') {
-            let ms_str = &s[dot_idx + 1..];
-            let ms: u16 = ms_str.parse().ok().unwrap_or(0);
-            (&s[..dot_idx], Some(ms))
-        } else {
-            (s, None)
-        };
-
-        let parts: Vec<&str> = time_str.split(':').collect();
-        let hour: Option<u8> = parts.first().and_then(|s| s.parse().ok());
-        let minute: Option<u8> = parts.get(1).and_then(|s| s.parse().ok());
-        let second: Option<u8> = parts.get(2).and_then(|s| s.parse().ok());
-
-        (hour, minute, second, ms)
     }
 }
 
@@ -1590,6 +1587,54 @@ impl fmt::Display for CqlTuple {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn datetime_rejects_malformed_components_and_trailing_text() {
+        for input in [
+            "2025-12-01T09:30 seen by Dr Smith",
+            "2025-12-01T09:30-Hélène",
+            "2025-12-01T09:30+01aé",
+            "2025-12-01T09:30-05",
+            "2025-12-01T09:30+05::30",
+            "2025-12-01T09:30+0130 trailing",
+            "2025-12-01T09:30+01:60",
+            "2025-12-01T09:30-14:01",
+            "2025-12-01T09:30+01:00Z",
+            "2025-12-01T09:30:00.123é",
+            "2025-12-01T09:30:00.12x",
+            "2025-12-01T09:30:00.",
+            "2025-12-01T09:30:00:12",
+            "2025-12-01T09:30T00",
+            "2025-12-01T09:",
+            "2025-12-01T25:00",
+            "2025-12-01-extra",
+            "2025-12-xxT09:30",
+            "2025-02-29T09:30",
+        ] {
+            assert_eq!(CqlDateTime::parse(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn datetime_preserves_precision_and_offsets() {
+        for (input, expected) in [
+            ("@2025T", "2025T"),
+            ("2025-12", "2025-12T"),
+            ("2025-12-01T", "2025-12-01T"),
+            ("2025-12-01T09", "2025-12-01T09"),
+            ("2025-12-01T09:30Z", "2025-12-01T09:30Z"),
+            (
+                "@2024-02-29T09:30:00.1-0530",
+                "2024-02-29T09:30:00.100-05:30",
+            ),
+            (
+                "2025-12-01T09:30:00.12345+02:30",
+                "2025-12-01T09:30:00.123+02:30",
+            ),
+        ] {
+            assert_eq!(CqlDateTime::parse(input).unwrap().to_string(), expected);
+        }
+    }
 
     #[test]
     fn test_cql_date_precision() {

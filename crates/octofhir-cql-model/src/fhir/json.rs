@@ -186,7 +186,7 @@ fn convert_typed(fhir_type: &str, json: &Value) -> CqlValue {
         ("Date", Value::String(s)) => CqlDate::parse(s)
             .map(CqlValue::Date)
             .unwrap_or_else(|| CqlValue::String(s.clone())),
-        ("DateTime" | "Instant", Value::String(s)) => parse_datetime(s)
+        ("DateTime" | "Instant", Value::String(s)) => CqlDateTime::parse(s)
             .map(CqlValue::DateTime)
             .unwrap_or_else(|| CqlValue::String(s.clone())),
         ("Time", Value::String(s)) => CqlTime::parse(s)
@@ -347,7 +347,7 @@ fn quantity(map: &Map<String, Value>) -> Option<CqlQuantity> {
 fn period(map: &Map<String, Value>) -> Option<CqlValue> {
     let bound = |key: &str| {
         string_field(map, key)
-            .and_then(parse_datetime)
+            .and_then(CqlDateTime::parse)
             .map(CqlValue::DateTime)
     };
     let low = bound("start");
@@ -420,25 +420,10 @@ fn looks_like_datetime(s: &str) -> bool {
 /// FHIR `date` (no time part) → Date, otherwise DateTime.
 fn parse_date_or_datetime(s: &str) -> Option<CqlValue> {
     if s.contains('T') {
-        parse_datetime(s).map(CqlValue::DateTime)
+        CqlDateTime::parse(s).map(CqlValue::DateTime)
     } else {
         CqlDate::parse(s).map(CqlValue::Date)
     }
-}
-
-/// Parse a FHIR `dateTime`/`instant`, normalising fractional seconds to
-/// millisecond precision (FHIR allows any number of digits).
-fn parse_datetime(s: &str) -> Option<CqlDateTime> {
-    let Some(dot) = s.find('.') else {
-        return CqlDateTime::parse(s);
-    };
-    let fraction_end = s[dot + 1..]
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or(s.len(), |i| dot + 1 + i);
-    let digits = &s[dot + 1..fraction_end];
-    let millis: String = digits.chars().chain("000".chars()).take(3).collect();
-    let normalised = format!("{}.{}{}", &s[..dot], millis, &s[fraction_end..]);
-    CqlDateTime::parse(&normalised)
 }
 
 /// Render a CQL value as JSON.

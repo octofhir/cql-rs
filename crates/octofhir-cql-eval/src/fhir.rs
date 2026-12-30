@@ -499,6 +499,26 @@ mod tests {
     use crate::context::TerminologyProvider;
     use serde_json::json;
 
+    #[test]
+    fn datetime_prefix_does_not_change_note_text() {
+        for text in [
+            "2025-12-01T09:30 seen by Jean-Hélène",
+            "2025-12-01T09:30 seen by Dr Smith",
+            "2025-12-01T09:30:00.123Z follow-up",
+            "2025-12-01T09:30:00.",
+        ] {
+            let mut data = InMemoryFhirData::new();
+            data.add_json(&json!({
+                "resourceType": "Condition", "id": "c1", "note": [{"text": text}]
+            }));
+            let notes = property_path(&data.resources("Condition")[0], "note.text");
+            let CqlValue::List(notes) = notes else {
+                panic!("missing note")
+            };
+            assert_eq!(notes.get(0), Some(&CqlValue::string(text)));
+        }
+    }
+
     fn data() -> InMemoryFhirData {
         let mut data = InMemoryFhirData::new();
         data.add_json(&json!({
