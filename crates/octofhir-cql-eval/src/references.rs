@@ -34,6 +34,12 @@ use std::sync::Arc;
 /// Name of the FHIRHelpers library.
 pub const FHIR_HELPERS: &str = "FHIRHelpers";
 
+/// Whether an include path names FHIRHelpers, either plainly or in a
+/// namespace such as `http://hl7.org/fhir/Library/FHIRHelpers`.
+fn is_fhir_helpers(path: &str) -> bool {
+    path.rsplit('/').next() == Some(FHIR_HELPERS)
+}
+
 /// A resolved terminology declaration (value set or code system).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminologyId {
@@ -295,7 +301,7 @@ impl CqlEngine {
         if let Some(alias) = r.library_name.as_deref() {
             let path = ctx.include_path(alias).unwrap_or_else(|| alias.to_string());
             let library = ctx.resolve_included(alias);
-            if path == FHIR_HELPERS
+            if is_fhir_helpers(&path)
                 && let Some(value) = fhir_helpers_call(&r.name, &args, library.is_some())
             {
                 return Ok(value);
