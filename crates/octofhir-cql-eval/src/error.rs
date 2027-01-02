@@ -133,6 +133,10 @@ pub enum EvalError {
     #[error("Evaluation timeout after {seconds} seconds")]
     Timeout { seconds: u64 },
 
+    /// Raised by a `Message` expression with severity `Error`
+    #[error("Message {code}: {message}")]
+    Message { code: String, message: String },
+
     /// Internal error (should not happen)
     #[error("Internal evaluation error: {message}")]
     Internal { message: String },
