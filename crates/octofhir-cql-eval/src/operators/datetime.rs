@@ -1214,59 +1214,30 @@ fn same_as_dates(
 }
 
 /// Normalize a DateTime to UTC by applying timezone offset
-fn normalize_to_utc(dt: &CqlDateTime) -> CqlDateTime {
+pub(crate) fn normalize_to_utc(dt: &CqlDateTime) -> CqlDateTime {
     let offset = dt.timezone_offset.unwrap_or(0);
     if offset == 0 {
         return dt.clone();
     }
 
-    // Convert datetime components to total minutes from year start
-    let mut total_minutes: i64 = 0;
-    total_minutes += dt.hour.unwrap_or(0) as i64 * 60;
-    total_minutes += dt.minute.unwrap_or(0) as i64;
-    total_minutes -= offset as i64; // Subtract offset to get UTC
-
-    // Handle overflow/underflow across days
-    let mut day = dt.day.unwrap_or(1) as i32;
-    let mut month = dt.month.unwrap_or(1) as i32;
-    let mut year = dt.year;
-    let mut hour = (total_minutes / 60) % 24;
-    let mut minute = total_minutes % 60;
-
-    if total_minutes < 0 {
-        // Went back to previous day
-        hour = 24 + (total_minutes / 60);
-        minute = total_minutes.rem_euclid(60);
-        day -= 1;
-        if day < 1 {
-            month -= 1;
-            if month < 1 {
-                month = 12;
-                year -= 1;
-            }
-            day = days_in_month(year, month as u8) as i32;
-        }
-    } else if hour >= 24 {
-        // Went to next day
-        hour %= 24;
-        day += 1;
-        let days = days_in_month(year, month as u8) as i32;
-        if day > days {
-            day = 1;
-            month += 1;
-            if month > 12 {
-                month = 1;
-                year += 1;
-            }
-        }
-    }
+    let minutes = i64::from(dt.hour.unwrap_or(0)) * 60 + i64::from(dt.minute.unwrap_or(0))
+        - i64::from(offset);
+    let Some(date) = chrono::NaiveDate::from_ymd_opt(
+        dt.year,
+        u32::from(dt.month.unwrap_or(1)),
+        u32::from(dt.day.unwrap_or(1)),
+    )
+    .and_then(|d| d.checked_add_signed(chrono::TimeDelta::days(minutes.div_euclid(1440)))) else {
+        return dt.clone();
+    };
+    let minutes = minutes.rem_euclid(1440);
 
     CqlDateTime {
-        year,
-        month: Some(month as u8),
-        day: Some(day as u8),
-        hour: Some(hour as u8),
-        minute: Some(minute as u8),
+        year: date.year(),
+        month: Some(date.month() as u8),
+        day: Some(date.day() as u8),
+        hour: Some((minutes / 60) as u8),
+        minute: Some((minutes % 60) as u8),
         second: dt.second,
         millisecond: dt.millisecond,
         timezone_offset: Some(0), // Now in UTC
@@ -1818,6 +1789,16 @@ fn after_datetimes_with_precision(
     dt2: &CqlDateTime,
     precision: &DateTimePrecision,
 ) -> EvalResult<CqlValue> {
+    // Normalize to UTC if both have timezone offsets and we're comparing at hour precision or finer
+    let (dt1, dt2) = if *precision >= DateTimePrecision::Hour
+        && dt1.timezone_offset.is_some()
+        && dt2.timezone_offset.is_some()
+    {
+        (normalize_to_utc(dt1), normalize_to_utc(dt2))
+    } else {
+        (dt1.clone(), dt2.clone())
+    };
+
     // Compare year
     if dt1.year > dt2.year {
         return Ok(CqlValue::Boolean(true));
@@ -2042,6 +2023,20 @@ fn value_same_or_after(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utc_normalization_crosses_midnight_and_half_hour_offsets() {
+        for (local, utc) in [
+            ("2024-03-01T02:00:00+05:30", "2024-02-29T20:30:00Z"),
+            ("2024-03-01T23:00:00-05:00", "2024-03-02T04:00:00Z"),
+            ("2024-12-31T23:30:00-01:00", "2025-01-01T00:30:00Z"),
+            ("2025-01-01T00:00:00+05:30", "2024-12-31T18:30:00Z"),
+            ("2024-03-01T12:00:00+05:30", "2024-03-01T06:30:00Z"),
+        ] {
+            let parse = |s| CqlDateTime::parse(s).unwrap();
+            assert_eq!(normalize_to_utc(&parse(local)), parse(utc), "{local}");
+        }
+    }
 
     #[test]
     fn test_days_in_month() {
