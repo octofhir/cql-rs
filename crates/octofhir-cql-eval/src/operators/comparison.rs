@@ -4,13 +4,15 @@
 //! All comparison operators implement three-valued logic (true/false/null)
 
 use super::arithmetic::CalendarUnit;
+use super::datetime::normalize_to_utc;
 use crate::context::EvaluationContext;
 use crate::engine::CqlEngine;
 use crate::error::{EvalError, EvalResult};
 use bigdecimal::BigDecimal;
 use bigdecimal::ToPrimitive;
 use octofhir_cql_elm::BinaryExpression;
-use octofhir_cql_types::{CqlInterval, CqlQuantity, CqlValue};
+use octofhir_cql_types::{CqlDateTime, CqlInterval, CqlQuantity, CqlValue};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 impl CqlEngine {
@@ -413,6 +415,7 @@ pub fn cql_compare(left: &CqlValue, right: &CqlValue) -> EvalResult<Option<Order
 
         // DateTime comparison
         (CqlValue::DateTime(a), CqlValue::DateTime(b)) => {
+            let (a, b) = &in_common_offset(a, b);
             // Compare components in order, returning None if precision differs
             let year_cmp = a.year.cmp(&b.year);
             if year_cmp != Ordering::Equal {
@@ -666,11 +669,30 @@ fn compare_dates_equal(
     }
 }
 
+/// Both values in UTC when they carry different offsets and a time of day.
+///
+/// CQL compares DateTimes as instants. A value without an offset keeps its
+/// local reading, as in the `same or before` family of operators.
+fn in_common_offset<'a>(
+    a: &'a CqlDateTime,
+    b: &'a CqlDateTime,
+) -> (Cow<'a, CqlDateTime>, Cow<'a, CqlDateTime>) {
+    let known = |v: &CqlDateTime| v.hour.is_some() && v.timezone_offset.is_some();
+    if known(a) && known(b) && a.timezone_offset != b.timezone_offset {
+        return (
+            Cow::Owned(normalize_to_utc(a)),
+            Cow::Owned(normalize_to_utc(b)),
+        );
+    }
+    (Cow::Borrowed(a), Cow::Borrowed(b))
+}
+
 /// Compare two datetimes for equality with precision handling
 fn compare_datetimes_equal(
     a: &octofhir_cql_types::CqlDateTime,
     b: &octofhir_cql_types::CqlDateTime,
 ) -> EvalResult<Option<bool>> {
+    let (a, b) = &in_common_offset(a, b);
     // Compare required fields first
     if a.year != b.year {
         return Ok(Some(false));
