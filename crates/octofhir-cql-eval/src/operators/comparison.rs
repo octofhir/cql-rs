@@ -4,6 +4,7 @@
 //! All comparison operators implement three-valued logic (true/false/null)
 
 use super::arithmetic::CalendarUnit;
+use crate::comparator;
 use crate::context::EvaluationContext;
 use crate::engine::CqlEngine;
 use crate::error::{EvalError, EvalResult};
@@ -278,7 +279,12 @@ pub fn cql_equal(left: &CqlValue, right: &CqlValue) -> EvalResult<Option<bool>> 
         }
 
         // Different types are not equal
-        _ => Ok(Some(false)),
+        _ => {
+            if !left.is_null() && !right.is_null() {
+                comparator::check_operands("Equal", left, right)?;
+            }
+            Ok(Some(false))
+        }
     }
 }
 
@@ -373,6 +379,8 @@ pub fn cql_equivalent(left: &CqlValue, right: &CqlValue) -> EvalResult<bool> {
 /// Returns Some(Ordering) if comparison is certain, None if uncertain
 /// (e.g., partial dates with different precision)
 pub fn cql_compare(left: &CqlValue, right: &CqlValue) -> EvalResult<Option<Ordering>> {
+    comparator::check_operands("Compare", left, right)?;
+
     // Handle Interval vs scalar comparison (for uncertainty results like "months between A and B > 5")
     // Per CQL: comparing an interval to a point follows these rules:
     // - interval > point: true if interval.low > point, false if interval.high <= point, null otherwise

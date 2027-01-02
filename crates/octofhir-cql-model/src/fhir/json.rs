@@ -18,6 +18,7 @@
 //! | `Coding` | `Code` |
 //! | `CodeableConcept` | `Concept` (`text` becomes the display) |
 //! | `Quantity` (and `Age`, `Duration`, ...) | `Quantity` (UCUM `code`, else `unit`) |
+//! | `Quantity` with a `comparator`, or a `Range`/`Ratio` holding one | `Tuple` of its FHIR elements |
 //! | `Period` | `Interval<DateTime>` (FHIRHelpers.ToInterval semantics) |
 //! | `Range` | `Interval<Quantity>` |
 //! | `Ratio` | `Ratio` |
@@ -200,9 +201,7 @@ fn convert_typed(fhir_type: &str, json: &Value) -> CqlValue {
         (
             "Quantity" | "Age" | "Count" | "Distance" | "Duration" | "SimpleQuantity",
             Value::Object(map),
-        ) => quantity(map)
-            .map(CqlValue::Quantity)
-            .unwrap_or_else(|| convert_object(map)),
+        ) => quantity_value(map).unwrap_or_else(|| convert_object(map)),
         ("Period", Value::Object(map)) => period(map).unwrap_or_else(|| convert_object(map)),
         ("Range", Value::Object(map)) => range(map).unwrap_or_else(|| convert_object(map)),
         ("Ratio", Value::Object(map)) => ratio(map).unwrap_or_else(|| convert_object(map)),
@@ -251,7 +250,7 @@ fn recognise_data_type(map: &Map<String, Value>) -> Option<CqlValue> {
             "extension",
         ])
     {
-        return quantity(map).map(CqlValue::Quantity);
+        return quantity_value(map);
     }
     if map.get("code").is_some_and(Value::is_string)
         && only(&[
@@ -327,6 +326,34 @@ fn codeable_concept(map: &Map<String, Value>) -> Option<CqlValue> {
     }))
 }
 
+/// Whether a quantity has both a value and a comparator. FHIRHelpers.ToQuantity
+/// refuses to convert such a quantity, because `<15` is not `15`.
+fn has_comparator(map: &Map<String, Value>) -> bool {
+    string_field(map, "comparator").is_some() && map.get("value").is_some_and(Value::is_number)
+}
+
+fn any_comparator(map: &Map<String, Value>, parts: [&str; 2]) -> bool {
+    parts
+        .iter()
+        .filter_map(|part| map.get(*part)?.as_object())
+        .any(has_comparator)
+}
+
+/// A quantity as a System.Quantity, or as a tuple of its FHIR elements when
+/// it has a comparator.
+fn quantity_value(map: &Map<String, Value>) -> Option<CqlValue> {
+    if !has_comparator(map) {
+        return quantity(map).map(CqlValue::Quantity);
+    }
+    let value = decimal(map.get("value")?.as_number()?)?;
+    let mut elements: IndexMap<String, CqlValue> = map
+        .iter()
+        .map(|(key, element)| (key.clone(), convert_untyped(Some(key), element)))
+        .collect();
+    elements.insert("value".to_string(), CqlValue::Decimal(value));
+    Some(CqlValue::Tuple(CqlTuple { elements }))
+}
+
 /// FHIRHelpers.ToQuantity: the UCUM `code` when the system is UCUM (or
 /// absent), otherwise the human-readable `unit`.
 fn quantity(map: &Map<String, Value>) -> Option<CqlQuantity> {
@@ -364,6 +391,9 @@ fn period(map: &Map<String, Value>) -> Option<CqlValue> {
 
 /// FHIRHelpers.ToInterval(Range): `Interval[low, high]`.
 fn range(map: &Map<String, Value>) -> Option<CqlValue> {
+    if any_comparator(map, ["low", "high"]) {
+        return None;
+    }
     let bound = |key: &str| {
         map.get(key)
             .and_then(Value::as_object)
@@ -380,6 +410,9 @@ fn range(map: &Map<String, Value>) -> Option<CqlValue> {
 }
 
 fn ratio(map: &Map<String, Value>) -> Option<CqlValue> {
+    if any_comparator(map, ["numerator", "denominator"]) {
+        return None;
+    }
     let part = |key: &str| map.get(key).and_then(Value::as_object).and_then(quantity);
     Some(CqlValue::Ratio(CqlRatio {
         numerator: part("numerator")?,
@@ -598,6 +631,38 @@ mod tests {
             }
             other => panic!("expected Interval, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn quantity_with_a_comparator_keeps_its_elements() {
+        let bounded =
+            json!({ "value": 15, "comparator": "<", "system": UCUM_SYSTEM, "code": "mg" });
+        let plain = json!({ "value": 20, "system": UCUM_SYSTEM, "code": "mg" });
+        let check = |value: &CqlValue| {
+            let q = tuple(value);
+            assert_eq!(q.get("comparator"), Some(&CqlValue::string("<")));
+            assert_eq!(q.get("value"), Some(&CqlValue::Decimal(15.into())));
+            assert_eq!(q.get("code"), Some(&CqlValue::string("mg")));
+        };
+        let obs = fhir_to_cql(&json!({
+            "resourceType": "Observation",
+            "valueQuantity": bounded,
+            "amount": bounded,
+            "other": { "valueRatio": { "numerator": bounded, "denominator": plain } },
+            "limits": { "valueRange": { "low": bounded, "high": plain } }
+        }));
+        let o = tuple(&obs);
+        check(o.get("value").unwrap());
+        check(o.get("amount").unwrap());
+        let ratio = tuple(tuple(o.get("other").unwrap()).get("value").unwrap());
+        check(ratio.get("numerator").unwrap());
+        assert!(matches!(
+            ratio.get("denominator"),
+            Some(CqlValue::Quantity(_))
+        ));
+        let range = tuple(tuple(o.get("limits").unwrap()).get("value").unwrap());
+        check(range.get("low").unwrap());
+        assert!(matches!(range.get("high"), Some(CqlValue::Quantity(_))));
     }
 
     #[test]

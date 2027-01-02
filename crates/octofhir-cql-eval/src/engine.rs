@@ -536,6 +536,8 @@ fn structured_property(value: &CqlValue, path: &str) -> Option<CqlValue> {
         (CqlValue::Quantity(q), "value") => CqlValue::Decimal(q.value.clone()),
         (CqlValue::Quantity(q), "unit" | "code") => text(&q.unit),
         (CqlValue::Quantity(_), "system") => CqlValue::string("http://unitsofmeasure.org"),
+        // Quantities with a comparator are loaded as tuples.
+        (CqlValue::Quantity(_), "comparator") => CqlValue::Null,
         (CqlValue::Ratio(r), "numerator") => CqlValue::Quantity(r.numerator.clone()),
         (CqlValue::Ratio(r), "denominator") => CqlValue::Quantity(r.denominator.clone()),
         (CqlValue::Code(c), "code") => CqlValue::string(&c.code),
