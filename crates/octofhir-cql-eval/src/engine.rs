@@ -7,7 +7,7 @@ use crate::context::EvaluationContext;
 use crate::error::{EvalError, EvalResult};
 use crate::registry::OperatorRegistry;
 use bigdecimal::BigDecimal;
-use octofhir_cql_elm::{Expression, Library, Literal};
+use octofhir_cql_elm::{Expression, Library, Literal, SORT_ELEMENT_ALIAS};
 use octofhir_cql_types::{CqlDate, CqlDateTime, CqlList, CqlTime, CqlValue};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -463,6 +463,13 @@ impl CqlEngine {
         }
         if let Some(v) = ctx.get_parameter(&r.name) {
             return Ok(v.clone());
+        }
+        // The reference translator emits `IdentifierRef` for properties of the
+        // element being sorted, e.g. `sort by start of period`.
+        if r.library_name.is_none()
+            && let Some(element) = ctx.get_alias(SORT_ELEMENT_ALIAS)
+        {
+            return self.get_property_value(element, &r.name, ctx);
         }
         Err(EvalError::undefined_alias(&r.name))
     }
