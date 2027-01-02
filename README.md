@@ -208,6 +208,7 @@ applies those conversions when FHIR JSON is loaded
 | `date`, `dateTime`/`instant`, `time` | `Date`, `DateTime`, `Time` |
 | `Coding`, `CodeableConcept` | `Code`, `Concept` |
 | `Quantity` (and `Age`, `Duration`, ...) | `Quantity` (UCUM code) |
+| `Quantity` with a `comparator` | tuple of its FHIR elements |
 | `Period`, `Range`, `Ratio` | `Interval<DateTime>`, `Interval<Quantity>`, `Ratio` |
 | choice elements (`effectiveDateTime`, `valueQuantity`) | `effective`, `value` with the suffix's type |
 | resources, other complex types | tuples (keeping `resourceType`) |
@@ -215,6 +216,11 @@ applies those conversions when FHIR JSON is loaded
 `FHIRHelpers` can therefore be included without its source: its `ToX` conversions are built into the
 evaluator. Type tests understand FHIR names (`x is FHIR.Period`, `x is Observation`) and
 QICore-style helpers over system types (`Choice<DateTime, Interval<DateTime>>`) work unchanged.
+
+As in `FHIRHelpers`, a quantity with a comparator (`<15 mg`) cannot be used as a `System.Quantity`:
+casting it with `as Quantity`, testing it with `is Quantity`, comparing it or passing it to
+`FHIRHelpers.ToQuantity` is a run-time error. Test it with `is FHIR.Quantity` and convert it with
+`FHIRHelpers.ToInterval` or `FHIRHelpers.ToQuantityIgnoringComparator`.
 
 ## Conformance
 

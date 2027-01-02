@@ -17,8 +17,10 @@
 //!   as CQL system values (see `octofhir_cql_model::fhir::json`), so calls to
 //!   `FHIRHelpers.ToX(...)` on system values are the identity (or the
 //!   equivalent system conversion). A loaded `FHIRHelpers` library is used
-//!   for arguments that are still raw FHIR structures.
+//!   for arguments that are still raw FHIR structures, except for quantities
+//!   with a comparator, which are always converted here.
 
+use crate::comparator;
 use crate::context::EvaluationContext;
 use crate::engine::CqlEngine;
 use crate::error::{EvalError, EvalResult};
@@ -295,10 +297,13 @@ impl CqlEngine {
         if let Some(alias) = r.library_name.as_deref() {
             let path = ctx.include_path(alias).unwrap_or_else(|| alias.to_string());
             let library = ctx.resolve_included(alias);
-            if path == FHIR_HELPERS
-                && let Some(value) = fhir_helpers_call(&r.name, &args, library.is_some())
-            {
-                return Ok(value);
+            if path == FHIR_HELPERS {
+                if let Some(result) = comparator::fhir_helpers_call(&r.name, &args) {
+                    return result;
+                }
+                if let Some(value) = fhir_helpers_call(&r.name, &args, library.is_some()) {
+                    return Ok(value);
+                }
             }
             let library = library.ok_or_else(|| EvalError::UndefinedLibrary {
                 name: alias.to_string(),

@@ -432,6 +432,13 @@ impl CqlEngine {
             keyed.push((value.clone(), key));
         }
 
+        if keyed
+            .iter()
+            .any(|(_, key)| crate::comparator::kept(key).is_some())
+        {
+            return Err(crate::comparator::unsupported("Sort"));
+        }
+
         // Sort based on direction
         let direction = sort_item.direction;
         keyed.sort_by(|(_, k1), (_, k2)| {

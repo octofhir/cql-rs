@@ -131,6 +131,8 @@ another patient are filtered out. Value sets come from `expansion.contains` or e
 - Parameters take the supplied value, else their default, else `null`.
 - `FHIRHelpers.ToX(...)` calls on CQL system values are built in, so `FHIRHelpers` does not have to be
   loaded. A loaded `FHIRHelpers` library is used for arguments that are still raw FHIR structures.
+- A FHIR quantity with a `comparator` stays a tuple. `FHIRHelpers.ToQuantity` and other uses of it as
+  a `System.Quantity` are errors; `ToInterval` and `ToQuantityIgnoringComparator` convert it.
 - Type tests and casts accept FHIR type names (`is FHIR.Period`, `as FHIR.Quantity`,
   `is Observation`) for data presented as system values.
 - `DataProvider::retrieve` returns a `Vec` and has no error channel. Report provider failures out of

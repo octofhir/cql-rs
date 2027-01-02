@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod blocking;
+mod comparator;
 pub mod context;
 pub mod engine;
 pub mod error;

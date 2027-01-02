@@ -4,6 +4,7 @@
 //! ToDate, ToDateTime, ToDecimal, ToInteger, ToLong, ToList, ToQuantity,
 //! ToRatio, ToString, ToTime, ConvertsToXxx
 
+use crate::comparator::{self, Kept};
 use crate::context::EvaluationContext;
 use crate::engine::CqlEngine;
 use crate::error::{EvalError, EvalResult};
@@ -37,8 +38,8 @@ impl CqlEngine {
         }
 
         let matches = match (&expr.as_type_specifier, &expr.as_type) {
-            (Some(ts), _) => value_is_type(&operand, ts),
-            (None, Some(name)) => named_type_matches(&operand, name),
+            (Some(ts), _) => test_type(&operand, ts, "As")?,
+            (None, Some(name)) => test_named_type(&operand, name, "As")?,
             (None, None) => true,
         };
         if matches {
@@ -68,9 +69,9 @@ impl CqlEngine {
         }
 
         let matches = if let Some(is_type) = &expr.is_type {
-            named_type_matches(&operand, is_type)
+            test_named_type(&operand, is_type, "Is")?
         } else if let Some(is_type_specifier) = &expr.is_type_specifier {
-            value_is_type(&operand, is_type_specifier)
+            test_type(&operand, is_type_specifier, "Is")?
         } else {
             true // No type specified
         };
@@ -886,6 +887,7 @@ fn to_quantity(value: &CqlValue) -> EvalResult<CqlValue> {
                 Ok(CqlValue::Quantity(CqlQuantity { value, unit }))
             }
         }
+        _ if comparator::kept(value).is_some() => Err(comparator::unsupported("ToQuantity")),
         _ => Err(EvalError::conversion_error(
             value.get_type().name(),
             "Quantity",
@@ -981,6 +983,77 @@ pub(crate) fn value_is_type(value: &CqlValue, ts: &TypeSpecifier) -> bool {
     }
 }
 
+/// [`value_is_type`] for `as` and `is`: asking whether a quantity with a
+/// comparator is a System.Quantity is an error, since `false` or `null` would
+/// silently drop the value.
+fn test_type(value: &CqlValue, ts: &TypeSpecifier, operator: &str) -> EvalResult<bool> {
+    if value_is_type(value, ts) {
+        return Ok(true);
+    }
+    if needs_system_quantity(value, ts) {
+        return Err(comparator::unsupported(operator));
+    }
+    Ok(false)
+}
+
+fn test_named_type(value: &CqlValue, name: &str, operator: &str) -> EvalResult<bool> {
+    if named_type_matches(value, name) {
+        return Ok(true);
+    }
+    if is_system_counterpart(value, name) {
+        return Err(comparator::unsupported(operator));
+    }
+    Ok(false)
+}
+
+fn needs_system_quantity(value: &CqlValue, ts: &TypeSpecifier) -> bool {
+    match (ts, value) {
+        (TypeSpecifier::Named(n), _) => {
+            n.namespace.as_deref() != Some("FHIR") && is_system_counterpart(value, &n.name)
+        }
+        (TypeSpecifier::List(list), CqlValue::List(items)) => items
+            .iter()
+            .any(|v| needs_system_quantity(v, &list.element_type)),
+        (TypeSpecifier::Interval(interval), _) => {
+            comparator::kept(value) == Some(Kept::Range)
+                && system_type_name(&interval.point_type)
+                    .is_some_and(|n| n.eq_ignore_ascii_case("Quantity"))
+        }
+        (TypeSpecifier::Choice(choice), _) => choice
+            .choice
+            .iter()
+            .any(|t| needs_system_quantity(value, t)),
+        _ => false,
+    }
+}
+
+fn system_type_name(ts: &TypeSpecifier) -> Option<&str> {
+    match ts {
+        TypeSpecifier::Named(n) if n.namespace.as_deref() != Some("FHIR") => {
+            Some(strip_system_prefix(&n.name))
+        }
+        _ => None,
+    }
+}
+
+fn strip_system_prefix(name: &str) -> &str {
+    name.strip_prefix("System.")
+        .or_else(|| name.strip_prefix("{urn:hl7-org:elm-types:r1}"))
+        .or_else(|| name.strip_prefix("http://hl7.org/fhirpath/System."))
+        .unwrap_or(name)
+}
+
+/// Whether `name` is the system type that `value` would have without its comparator.
+fn is_system_counterpart(value: &CqlValue, name: &str) -> bool {
+    let counterpart = match comparator::kept(value) {
+        Some(Kept::Quantity) => "Quantity",
+        Some(Kept::Ratio) => "Ratio",
+        Some(Kept::Range) => "Interval",
+        None => return false,
+    };
+    strip_system_prefix(name).eq_ignore_ascii_case(counterpart)
+}
+
 /// Target type of an `as` expression, for messages.
 fn type_display(expr: &AsExpression) -> String {
     match (&expr.as_type_specifier, &expr.as_type) {
@@ -1035,11 +1108,19 @@ fn fhir_type_matches(value: &CqlValue, fhir_type: &str) -> bool {
         "dateTime" | "instant" => matches!(value, CqlValue::DateTime(_) | CqlValue::Date(_)),
         "time" => matches!(value, CqlValue::Time(_)),
         "Quantity" | "Age" | "Duration" | "Distance" | "Count" | "SimpleQuantity"
-        | "MoneyQuantity" => matches!(value, CqlValue::Quantity(_)),
+        | "MoneyQuantity" => {
+            matches!(value, CqlValue::Quantity(_))
+                || comparator::kept(value) == Some(Kept::Quantity)
+        }
         "Coding" => matches!(value, CqlValue::Code(_)),
         "CodeableConcept" => matches!(value, CqlValue::Concept(_)),
-        "Period" | "Range" => matches!(value, CqlValue::Interval(_)),
-        "Ratio" => matches!(value, CqlValue::Ratio(_)),
+        "Period" => matches!(value, CqlValue::Interval(_)),
+        "Range" => {
+            matches!(value, CqlValue::Interval(_)) || comparator::kept(value) == Some(Kept::Range)
+        }
+        "Ratio" => {
+            matches!(value, CqlValue::Ratio(_)) || comparator::kept(value) == Some(Kept::Ratio)
+        }
         "Resource" | "DomainResource" => {
             matches!(value, CqlValue::Tuple(t) if t.get("resourceType").is_some())
         }
