@@ -683,7 +683,9 @@ impl CqlEngine {
 
     /// Evaluate a Message expression
     ///
-    /// Returns the source value after optionally logging a message
+    /// Returns the source value after optionally logging a message. When the
+    /// condition is true and the severity is `Error`, evaluation stops with
+    /// [`EvalError::Message`].
     pub fn eval_message(
         &self,
         message: &octofhir_cql_elm::MessageExpression,
@@ -706,6 +708,12 @@ impl CqlEngine {
                 };
                 let line = format!("{} {}: {}", part(&severity), part(&code), part(&text));
                 trace.message(&library, line.trim().to_owned());
+            }
+            if severity.as_string() == Some("Error") {
+                return Err(EvalError::Message {
+                    code: code.as_string().unwrap_or_default().to_owned(),
+                    message: text.as_string().unwrap_or_default().to_owned(),
+                });
             }
         }
 
